@@ -13,4 +13,14 @@ pub enum DomainError {
 
     #[error("no face passed the pipeline in this capture")]
     NoUsableFaceInCapture,
+
+    /// Stored templates were written by an older daemon with no pipeline id.
+    #[error(
+        "enrolled templates have no pipeline fingerprint; re-enroll after upgrading the daemon"
+    )]
+    LegacyTemplatesRequireReenroll,
+
+    /// Live embedder/modality/dim does not match what produced the stored templates.
+    #[error("template pipeline mismatch: {0}")]
+    PipelineMismatch(String),
 }

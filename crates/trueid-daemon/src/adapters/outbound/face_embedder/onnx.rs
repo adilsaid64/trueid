@@ -6,7 +6,7 @@ use std::sync::Arc;
 use image::{DynamicImage, RgbImage, imageops::FilterType};
 use tract_onnx::prelude::*;
 use trueid_core::ports::{FaceEmbedError, FaceEmbedder};
-use trueid_core::{Embedding, Frame};
+use trueid_core::{Embedding, Frame, PixelFormat, StreamModality};
 
 use crate::adapters::outbound::ToRgbImage;
 
@@ -15,6 +15,8 @@ pub struct OnnxFaceEmbedder {
     layout: InputLayout,
     input_h: usize,
     input_w: usize,
+    id: String,
+    embedding_dim: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +28,12 @@ enum InputLayout {
 impl OnnxFaceEmbedder {
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, FaceEmbedError> {
         let path = path.as_ref();
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model.onnx");
+        let id = format!("onnx:{file_name}");
+
         let model = tract_onnx::onnx()
             .model_for_path(path)
             .map_err(|e| FaceEmbedError::Failed(format!("load onnx {path:?}: {e}")))?
@@ -60,13 +68,39 @@ impl OnnxFaceEmbedder {
             .into_runnable()
             .map_err(|e| FaceEmbedError::Failed(format!("runnable: {e}")))?;
 
-        Ok(Self {
+        let mut embedder = Self {
             model: std::sync::Mutex::new(model),
             layout,
             input_h,
             input_w,
-        })
+            id,
+            embedding_dim: 0,
+        };
+
+        // Fail-fast: one blank inference proves the graph runs and yields the output dim.
+        let probe = blank_rgb_frame(input_w as u32, input_h as u32)?;
+        let emb = embedder.embed(&probe)?;
+        if emb.dim() == 0 {
+            return Err(FaceEmbedError::Failed(
+                "embedder probe produced empty embedding".into(),
+            ));
+        }
+        embedder.embedding_dim = emb.dim();
+        tracing::info!(
+            id = %embedder.id,
+            embedding_dim = embedder.embedding_dim,
+            input_h,
+            input_w,
+            "onnx face embedder ready"
+        );
+        Ok(embedder)
     }
+}
+
+fn blank_rgb_frame(width: u32, height: u32) -> Result<Frame, FaceEmbedError> {
+    let bytes = vec![0u8; (width as usize) * (height as usize) * 3];
+    Frame::new(StreamModality::Rgb, width, height, PixelFormat::Rgb8, bytes)
+        .map_err(|e| FaceEmbedError::Failed(e.to_string()))
 }
 
 fn interpret_input_shape(shape: &[usize]) -> Result<(InputLayout, usize, usize), FaceEmbedError> {
@@ -172,9 +206,17 @@ impl FaceEmbedder for OnnxFaceEmbedder {
         let flat: Vec<f32> = view.iter().copied().collect();
         Ok(Embedding::new(l2_normalize(flat)))
     }
+
+    fn embedder_id(&self) -> &str {
+        &self.id
+    }
+
+    fn embedding_dim(&self) -> usize {
+        self.embedding_dim
+    }
 }
 
-/// Load from `models.face_embedding` path.
+/// Load from `models.face_embedding` path. Probes the model once (fail-fast).
 pub fn build_face_embedder(model_path: &Path) -> Result<Arc<dyn FaceEmbedder>, String> {
     if !model_path.exists() {
         return Err(format!(

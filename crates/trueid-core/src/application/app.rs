@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::domain::error::DomainError;
-use crate::domain::{Embedding, TemplateBundle, UserId};
+use crate::domain::{Embedding, PipelineFingerprint, TemplateBundle, UserId};
 use crate::ports::{
     EmbeddingMatcher, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator, Health,
     HealthStatus, LivenessChecker, TemplateStore, VideoSession, VideoSource,
@@ -57,6 +57,15 @@ impl Default for StreamingPolicy {
     }
 }
 
+impl StreamingPolicy {
+    pub fn validate(self) -> Result<Self, AppError> {
+        Ok(Self {
+            enroll: self.enroll.validate()?,
+            verify: self.verify.validate()?,
+        })
+    }
+}
+
 pub struct TrueIdAppDeps {
     pub health: Arc<dyn Health>,
     pub video: Arc<dyn VideoSource>,
@@ -68,6 +77,8 @@ pub struct TrueIdAppDeps {
     pub template_store: Arc<dyn TemplateStore>,
     pub matcher: Arc<dyn EmbeddingMatcher>,
     pub streaming: StreamingPolicy,
+    /// Live pipeline identity stamped onto new enrollments.
+    pub pipeline: PipelineFingerprint,
 }
 
 pub struct TrueIdApp {
@@ -77,6 +88,7 @@ pub struct TrueIdApp {
     template_store: Arc<dyn TemplateStore>,
     verification: VerificationDecider,
     streaming: StreamingPolicy,
+    fingerprint: PipelineFingerprint,
 }
 
 impl TrueIdApp {
@@ -94,7 +106,12 @@ impl TrueIdApp {
             template_store: deps.template_store,
             verification: VerificationDecider::new(deps.matcher.clone()),
             streaming: deps.streaming,
+            fingerprint: deps.pipeline,
         }
+    }
+
+    pub fn pipeline_fingerprint(&self) -> &PipelineFingerprint {
+        &self.fingerprint
     }
 
     fn require_healthy(&self) -> Result<(), AppError> {
@@ -104,11 +121,31 @@ impl TrueIdApp {
         }
     }
 
+    fn ensure_pipeline_compatible(&self, bundle: &TemplateBundle) -> Result<(), AppError> {
+        match &bundle.pipeline {
+            None => Err(DomainError::LegacyTemplatesRequireReenroll.into()),
+            Some(stored) if stored.compatible_with(&self.fingerprint) => Ok(()),
+            Some(stored) => Err(DomainError::PipelineMismatch(format!(
+                "stored embedder={} modality={:?} dim={}; live embedder={} modality={:?} dim={}",
+                stored.embedder_id,
+                stored.modality,
+                stored.embedding_dim,
+                self.fingerprint.embedder_id,
+                self.fingerprint.modality,
+                self.fingerprint.embedding_dim,
+            ))
+            .into()),
+        }
+    }
+
     fn load_enrolled(&self, user: &UserId) -> Result<TemplateBundle, AppError> {
-        self.template_store
+        let bundle = self
+            .template_store
             .load_all(user)?
             .filter(|b| b.has_any_enrollment())
-            .ok_or(DomainError::NoEnrolledTemplate.into())
+            .ok_or(DomainError::NoEnrolledTemplate)?;
+        self.ensure_pipeline_compatible(&bundle)?;
+        Ok(bundle)
     }
 
     fn open_capture(
@@ -258,10 +295,21 @@ impl TrueIdApp {
         }
 
         let template = self.template_from_capture("enroll", self.streaming.enroll, progress)?;
-        let mut bundle = TemplateBundle::empty();
+        if template.dim() != self.fingerprint.embedding_dim {
+            return Err(AppError::InvalidConfig(format!(
+                "embedder produced dim {} but pipeline fingerprint expects {}",
+                template.dim(),
+                self.fingerprint.embedding_dim
+            )));
+        }
+        let mut bundle = TemplateBundle::with_pipeline(self.fingerprint.clone());
         bundle.templates.push(template);
         self.template_store.save_all(user, &bundle)?;
-        tracing::info!("enroll: stored ok");
+        tracing::info!(
+            embedder = %self.fingerprint.embedder_id,
+            dim = self.fingerprint.embedding_dim,
+            "enroll: stored ok"
+        );
         Ok(())
     }
 

@@ -1,31 +1,25 @@
 //! Composition root: config → outbound adapters → [`TrueIdApp`].
 //!
 //! Core never reads YAML or constructs V4L/ONNX types. This module is the only
-//! place that chooses which outbound impl to inject.
+//! place that chooses which outbound impl to inject. Fail-fast: validate config,
+//! load models (embedder probes once), open then drop a camera session.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use trueid_core::ports::{FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator};
-use trueid_core::{
-    Embedding, StreamLimits, StreamModality, StreamingPolicy, TrueIdApp, TrueIdAppDeps, VideoSource,
+use trueid_core::ports::{
+    CaptureError, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator, VideoSource,
 };
+use trueid_core::{Embedding, PipelineFingerprint, StreamModality, TrueIdApp, TrueIdAppDeps};
 
 use crate::adapters::outbound;
 use crate::config::Config;
 
 pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
     cfg.refuse_mocks_unless_allowed()?;
+    let streaming = cfg.validate()?;
 
     let use_rgb = cfg.camera.enable_rgb;
-    let use_ir = cfg.camera.enable_ir;
-    if use_rgb == use_ir {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "invalid config: enable exactly one of `camera.enable_rgb` or `camera.enable_ir`",
-        ));
-    }
-
     let modality = if use_rgb {
         StreamModality::Rgb
     } else {
@@ -66,6 +60,9 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
             })?,
         )
     };
+
+    // Prove the device can stream before we bind IPC.
+    smoke_camera(&*video)?;
 
     let face_embedder: Arc<dyn FaceEmbedder> = if cfg.development.mock_embedder {
         Arc::new(outbound::MockFaceEmbedder::new(Embedding::new(vec![
@@ -112,16 +109,17 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
             Arc::new(outbound::GeometricLandmarkPoseEstimator::default())
         };
 
-    let streaming = StreamingPolicy {
-        enroll: StreamLimits::new(
-            cfg.verification.capture.enroll.warmup_discard,
-            cfg.verification.capture.enroll.max_frames,
-        ),
-        verify: StreamLimits::new(
-            cfg.verification.capture.verify.warmup_discard,
-            cfg.verification.capture.verify.max_frames,
-        ),
-    };
+    let pipeline = PipelineFingerprint::new(
+        face_embedder.embedder_id(),
+        modality,
+        face_embedder.embedding_dim(),
+    );
+    tracing::info!(
+        embedder = %pipeline.embedder_id,
+        ?modality,
+        embedding_dim = pipeline.embedding_dim,
+        "pipeline fingerprint"
+    );
 
     let health = Arc::new(outbound::ProbeHealth::new(Arc::clone(&video)));
 
@@ -136,5 +134,25 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
         template_store,
         matcher,
         streaming,
+        pipeline,
     })))
+}
+
+fn smoke_camera(video: &dyn VideoSource) -> std::io::Result<()> {
+    match video.open_session() {
+        Ok(mut session) => {
+            session.next_frame().map_err(|e| {
+                std::io::Error::other(format!("camera smoke next_frame failed: {e}"))
+            })?;
+            Ok(())
+        }
+        Err(CaptureError::Busy) => {
+            // Another instance should already be blocked by the flock; treat as ok.
+            tracing::warn!("camera busy during smoke test; continuing");
+            Ok(())
+        }
+        Err(e) => Err(std::io::Error::other(format!(
+            "camera smoke open_session failed: {e}"
+        ))),
+    }
 }

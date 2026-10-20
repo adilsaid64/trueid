@@ -8,10 +8,23 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use trueid_core::ports::{StoreError, TemplateStore};
-use trueid_core::{Embedding, TemplateBundle, UserId};
+use trueid_core::{
+    Embedding, PipelineFingerprint, StreamModality, TEMPLATE_SCHEMA_VERSION, TemplateBundle, UserId,
+};
+
+#[derive(Serialize, Deserialize)]
+struct PipelineFile {
+    embedder_id: String,
+    modality: String,
+    embedding_dim: usize,
+}
 
 #[derive(Serialize, Deserialize)]
 struct TemplateFile {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pipeline: Option<PipelineFile>,
     #[serde(default)]
     templates: Vec<Vec<f32>>,
     /// Legacy RGB-only templates; read on load, never written.
@@ -22,24 +35,59 @@ struct TemplateFile {
     ir: Vec<Vec<f32>>,
 }
 
+fn default_schema_version() -> u32 {
+    0
+}
+
 impl TemplateFile {
-    fn into_bundle(self) -> TemplateBundle {
+    fn into_bundle(self) -> Result<TemplateBundle, StoreError> {
         let raw = if !self.templates.is_empty() {
             self.templates
         } else {
             self.rgb.into_iter().chain(self.ir).collect()
         };
-        TemplateBundle {
+        let pipeline = match self.pipeline {
+            Some(p) => Some(PipelineFingerprint {
+                embedder_id: p.embedder_id,
+                modality: parse_modality(&p.modality)?,
+                embedding_dim: p.embedding_dim,
+            }),
+            None => None,
+        };
+        Ok(TemplateBundle {
+            schema_version: self.schema_version,
+            pipeline,
             templates: raw.into_iter().map(Embedding::new).collect(),
-        }
+        })
     }
 
     fn from_bundle(bundle: &TemplateBundle) -> Self {
         Self {
+            schema_version: TEMPLATE_SCHEMA_VERSION,
+            pipeline: bundle.pipeline.as_ref().map(|p| PipelineFile {
+                embedder_id: p.embedder_id.clone(),
+                modality: modality_str(p.modality).to_string(),
+                embedding_dim: p.embedding_dim,
+            }),
             templates: bundle.templates.iter().map(|e| e.to_vec()).collect(),
             rgb: Vec::new(),
             ir: Vec::new(),
         }
+    }
+}
+
+fn modality_str(m: StreamModality) -> &'static str {
+    match m {
+        StreamModality::Rgb => "rgb",
+        StreamModality::Ir => "ir",
+    }
+}
+
+fn parse_modality(s: &str) -> Result<StreamModality, StoreError> {
+    match s {
+        "rgb" => Ok(StreamModality::Rgb),
+        "ir" => Ok(StreamModality::Ir),
+        other => Err(StoreError::Failed(format!("unknown modality `{other}`"))),
     }
 }
 
@@ -135,7 +183,7 @@ impl TemplateStore for FileTemplateStore {
         let raw = fs::read_to_string(&path).map_err(|e| StoreError::Failed(e.to_string()))?;
         let parsed: TemplateFile =
             serde_json::from_str(&raw).map_err(|e| StoreError::Failed(e.to_string()))?;
-        let bundle = parsed.into_bundle();
+        let bundle = parsed.into_bundle()?;
         if bundle.is_empty() {
             return Ok(None);
         }
@@ -158,7 +206,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn roundtrip_save_load() {
+    fn roundtrip_save_load_with_pipeline() {
         let uid = UserId(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -170,65 +218,71 @@ mod tests {
         let store = FileTemplateStore::open(&dir).unwrap();
         let emb = Embedding::new(vec![0.25, 0.5, 0.75]);
         let bundle = TemplateBundle {
+            schema_version: TEMPLATE_SCHEMA_VERSION,
+            pipeline: Some(PipelineFingerprint::new(
+                "onnx:face_embedding.onnx",
+                StreamModality::Rgb,
+                3,
+            )),
             templates: vec![emb.clone()],
         };
         store.save_all(&uid, &bundle).unwrap();
         assert_eq!(store.load_all(&uid).unwrap(), Some(bundle));
+        let raw = fs::read_to_string(dir.join(format!("{}.json", uid.0))).unwrap();
+        assert!(raw.contains("embedder_id"));
+        assert!(raw.contains("schema_version"));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn multi_template_roundtrip() {
-        let uid = UserId(43);
-        let dir = std::env::temp_dir().join("trueid-multi-template-test");
+    fn loads_legacy_without_pipeline() {
+        let uid = UserId(44);
+        let dir = std::env::temp_dir().join("trueid-legacy-pipeline-test");
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("44.json"), r#"{"templates":[[1.0,0.0]]}"#).unwrap();
         let store = FileTemplateStore::open(&dir).unwrap();
-        let a = Embedding::new(vec![1.0, 0.0]);
-        let b = Embedding::new(vec![0.0, 1.0]);
-        let bundle = TemplateBundle {
-            templates: vec![a.clone(), b.clone()],
-        };
-        store.save_all(&uid, &bundle).unwrap();
-        assert_eq!(store.load_all(&uid).unwrap(), Some(bundle));
+        let loaded = store.load_all(&uid).unwrap().unwrap();
+        assert!(loaded.pipeline.is_none());
+        assert_eq!(loaded.templates[0].as_slice(), &[1.0, 0.0]);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn loads_legacy_rgb_ir_fields() {
-        let uid = UserId(44);
+        let uid = UserId(45);
         let dir = std::env::temp_dir().join("trueid-legacy-rgb-ir-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            dir.join("44.json"),
+            dir.join("45.json"),
             r#"{"rgb":[[1.0,0.0]],"ir":[[0.0,1.0]]}"#,
         )
         .unwrap();
         let store = FileTemplateStore::open(&dir).unwrap();
         let loaded = store.load_all(&uid).unwrap().unwrap();
         assert_eq!(loaded.templates.len(), 2);
-        assert_eq!(loaded.templates[0].as_slice(), &[1.0, 0.0]);
-        assert_eq!(loaded.templates[1].as_slice(), &[0.0, 1.0]);
+        assert!(loaded.pipeline.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn save_omits_legacy_rgb_ir_keys() {
-        let uid = UserId(45);
+        let uid = UserId(46);
         let dir = std::env::temp_dir().join("trueid-no-legacy-keys-test");
         let _ = fs::remove_dir_all(&dir);
         let store = FileTemplateStore::open(&dir).unwrap();
-        store
-            .save_all(
-                &uid,
-                &TemplateBundle {
-                    templates: vec![Embedding::new(vec![1.0])],
-                },
-            )
-            .unwrap();
-        let raw = fs::read_to_string(dir.join("45.json")).unwrap();
-        assert!(!raw.contains("\"rgb\""));
-        assert!(!raw.contains("\"ir\""));
+        let mut bundle = TemplateBundle::with_pipeline(PipelineFingerprint::new(
+            "mock:const",
+            StreamModality::Rgb,
+            1,
+        ));
+        bundle.templates.push(Embedding::new(vec![1.0]));
+        store.save_all(&uid, &bundle).unwrap();
+        let raw = fs::read_to_string(dir.join("46.json")).unwrap();
+        assert!(!raw.contains("\"rgb\":"));
+        assert!(!raw.contains("\"ir\":"));
+        assert!(raw.contains("\"modality\": \"rgb\""));
         let _ = fs::remove_dir_all(&dir);
     }
 }

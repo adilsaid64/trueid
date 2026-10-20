@@ -15,7 +15,8 @@ pub use application::verification_decision::{BurstVerificationOutcome, Verificat
 pub use domain::error::DomainError;
 pub use domain::{
     BoundingBox, Embedding, EmbeddingSummary, FaceDetection, FaceLandmarks, Frame, FrameError,
-    PixelFormat, StreamModality, TemplateBundle, UserId,
+    PipelineFingerprint, PixelFormat, StreamModality, TEMPLATE_SCHEMA_VERSION, TemplateBundle,
+    UserId,
 };
 pub use ports::{
     AlignError, CaptureError, DetectError, FaceAligner, FaceDetector, FaceEmbedError, FaceEmbedder,

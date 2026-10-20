@@ -230,6 +230,84 @@ impl Config {
             ),
         ))
     }
+
+    /// Structural checks before wiring adapters (models/camera probed in composition).
+    pub fn validate(&self) -> io::Result<StreamingPolicy> {
+        if self.camera.enable_rgb == self.camera.enable_ir {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid config: enable exactly one of `camera.enable_rgb` or `camera.enable_ir`",
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.verification.match_threshold) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "invalid config: verification.match_threshold={} (expected 0.0..=1.0)",
+                    self.verification.match_threshold
+                ),
+            ));
+        }
+        if self.ipc.socket_mode & 0o777 != self.ipc.socket_mode {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "invalid config: ipc.socket_mode={:#o} (use a permission mode like 432 / 0o660)",
+                    self.ipc.socket_mode
+                ),
+            ));
+        }
+        if self.paths.templates.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid config: paths.templates is empty",
+            ));
+        }
+        if self.paths.runtime_dir.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid config: paths.runtime_dir is empty",
+            ));
+        }
+        if !self.development.mock_embedder {
+            let p = PathBuf::from(&self.models.face_embedding);
+            if !p.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "face embedding model not found at {} (set models.face_embedding or development.mock_embedder)",
+                        p.display()
+                    ),
+                ));
+            }
+        }
+        if !self.development.mock_detector {
+            let p = PathBuf::from(&self.models.face_detector);
+            if !p.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "face detector model not found at {} (set models.face_detector or development.mock_detector)",
+                        p.display()
+                    ),
+                ));
+            }
+        }
+
+        let streaming = StreamingPolicy {
+            enroll: StreamLimits::new(
+                self.verification.capture.enroll.warmup_discard,
+                self.verification.capture.enroll.max_frames,
+            ),
+            verify: StreamLimits::new(
+                self.verification.capture.verify.warmup_discard,
+                self.verification.capture.verify.max_frames,
+            ),
+        };
+        streaming.validate().map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid config: {e}"))
+        })
+    }
 }
 
 fn resolve_config_path() -> io::Result<PathBuf> {

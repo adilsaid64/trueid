@@ -12,5 +12,5 @@ pub mod user;
 pub use embedding::{Embedding, EmbeddingSummary};
 pub use face::{BoundingBox, FaceDetection, FaceLandmarks};
 pub use frame::{Frame, FrameError, PixelFormat, StreamModality};
-pub use templates::TemplateBundle;
+pub use templates::{PipelineFingerprint, TEMPLATE_SCHEMA_VERSION, TemplateBundle};
 pub use user::UserId;

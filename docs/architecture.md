@@ -32,6 +32,8 @@ Driving adapters call `TrueIdApp` methods. They never construct V4L or ONNX type
 - **Concurrency:** one thread per IPC connection; camera sessions return `busy` when exclusive.
 - **Mocks:** any `development.*` / `camera.mock` flag requires `TRUEID_ALLOW_MOCKS=1`.
 - **IPC v3:** progress lines, then a final response; errors include a stable `code`.
+- **Template pipeline fingerprint:** each bundle stores embedder id, modality, and embedding dim. Legacy files without a fingerprint require re-enroll. Model swaps that change the fingerprint refuse verify until users re-enroll.
+- **Fail-fast boot:** config validation, model file presence, embedder probe inference, and one camera smoke frame happen before the socket is bound.
 
 ## Where to add something
 

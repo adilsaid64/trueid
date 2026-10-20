@@ -58,6 +58,8 @@ impl AppError {
             Self::Domain(DomainError::AlreadyEnrolled) => "already_enrolled",
             Self::Domain(DomainError::NoUsableFaceInCapture) => "no_usable_face",
             Self::Domain(DomainError::EmbeddingAggregationFailed) => "embed_aggregate",
+            Self::Domain(DomainError::LegacyTemplatesRequireReenroll) => "legacy_templates",
+            Self::Domain(DomainError::PipelineMismatch(_)) => "pipeline_mismatch",
             Self::Unhealthy(_) => "unhealthy",
             Self::Busy => "busy",
             Self::InvalidConfig(_) => "invalid_config",

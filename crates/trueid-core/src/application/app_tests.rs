@@ -2,7 +2,8 @@ use super::*;
 use crate::application::error::AppError;
 use crate::domain::error::DomainError;
 use crate::domain::{
-    BoundingBox, Embedding, FaceDetection, Frame, PixelFormat, StreamModality, TemplateBundle,
+    BoundingBox, Embedding, FaceDetection, Frame, PipelineFingerprint, PixelFormat, StreamModality,
+    TemplateBundle,
 };
 use crate::ports::{
     AlignError, CaptureError, DetectError, EmbeddingMatcher, FaceAligner, FaceDetector,
@@ -59,6 +60,14 @@ impl FaceEmbedder for ConstFaceEmbedder {
     fn embed(&self, _frame: &Frame) -> Result<Embedding, FaceEmbedError> {
         Ok(self.out.clone())
     }
+
+    fn embedder_id(&self) -> &str {
+        "test:const"
+    }
+
+    fn embedding_dim(&self) -> usize {
+        self.out.dim()
+    }
 }
 
 struct FullFrameDetector;
@@ -110,8 +119,20 @@ impl MemoryStore {
     }
 
     fn with_templates(user: UserId, templates: Vec<Embedding>) -> Self {
+        let dim = templates.first().map(|e| e.dim()).unwrap_or(0);
         let mut m = std::collections::HashMap::new();
-        m.insert(user, TemplateBundle { templates });
+        m.insert(
+            user,
+            TemplateBundle {
+                schema_version: crate::domain::TEMPLATE_SCHEMA_VERSION,
+                pipeline: Some(PipelineFingerprint::new(
+                    "test:const",
+                    StreamModality::Rgb,
+                    dim,
+                )),
+                templates,
+            },
+        );
         Self {
             inner: std::sync::Mutex::new(m),
         }
@@ -152,6 +173,7 @@ fn deps(
     store: Arc<dyn TemplateStore>,
     embed_out: Embedding,
 ) -> TrueIdAppDeps {
+    let dim = embed_out.dim();
     TrueIdAppDeps {
         health,
         video: Arc::new(TestVideo),
@@ -163,6 +185,7 @@ fn deps(
         template_store: store,
         matcher: Arc::new(ExactMatcher),
         streaming: StreamingPolicy::default(),
+        pipeline: PipelineFingerprint::new("test:const", StreamModality::Rgb, dim),
     }
 }
 
@@ -231,6 +254,59 @@ fn enroll_stores_template() {
     app.enroll(&UserId(2000)).unwrap();
     let loaded = store.load_all(&UserId(2000)).unwrap().unwrap();
     assert_eq!(loaded.templates, vec![emb]);
+    assert_eq!(
+        loaded.pipeline.as_ref().map(|p| p.embedder_id.as_str()),
+        Some("test:const")
+    );
+    assert_eq!(loaded.pipeline.as_ref().map(|p| p.embedding_dim), Some(3));
+}
+
+#[test]
+fn verify_rejects_legacy_templates_without_pipeline() {
+    let store = Arc::new(MemoryStore::empty());
+    {
+        let mut g = store.inner.lock().unwrap();
+        g.insert(
+            UserId(9100),
+            TemplateBundle {
+                schema_version: 0,
+                pipeline: None,
+                templates: vec![Embedding::new(vec![1.0, 0.0])],
+            },
+        );
+    }
+    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
+    let err = app.verify(&UserId(9100)).unwrap_err();
+    assert!(matches!(
+        err,
+        AppError::Domain(DomainError::LegacyTemplatesRequireReenroll)
+    ));
+}
+
+#[test]
+fn verify_rejects_pipeline_mismatch() {
+    let store = Arc::new(MemoryStore::empty());
+    {
+        let mut g = store.inner.lock().unwrap();
+        g.insert(
+            UserId(9101),
+            TemplateBundle {
+                schema_version: crate::domain::TEMPLATE_SCHEMA_VERSION,
+                pipeline: Some(PipelineFingerprint::new(
+                    "onnx:other.onnx",
+                    StreamModality::Rgb,
+                    2,
+                )),
+                templates: vec![Embedding::new(vec![1.0, 0.0])],
+            },
+        );
+    }
+    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
+    let err = app.verify(&UserId(9101)).unwrap_err();
+    assert!(matches!(
+        err,
+        AppError::Domain(DomainError::PipelineMismatch(_))
+    ));
 }
 
 #[test]

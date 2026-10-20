@@ -72,6 +72,8 @@ pub enum ErrorCode {
     NoEnrollment,
     AlreadyEnrolled,
     NoUsableFace,
+    LegacyTemplates,
+    PipelineMismatch,
     Capture,
     Detect,
     Align,
@@ -95,6 +97,8 @@ impl ErrorCode {
             Self::NoEnrollment => "no_enrollment",
             Self::AlreadyEnrolled => "already_enrolled",
             Self::NoUsableFace => "no_usable_face",
+            Self::LegacyTemplates => "legacy_templates",
+            Self::PipelineMismatch => "pipeline_mismatch",
             Self::Capture => "capture",
             Self::Detect => "detect",
             Self::Align => "align",
@@ -111,6 +115,7 @@ impl ErrorCode {
         }
     }
 
+    /// Map `AppError::code()` strings. Keep in sync with `trueid_core::AppError::code`.
     pub fn from_app_code(code: &str) -> Self {
         match code {
             "unhealthy" => Self::Unhealthy,
@@ -118,6 +123,8 @@ impl ErrorCode {
             "no_enrollment" => Self::NoEnrollment,
             "already_enrolled" => Self::AlreadyEnrolled,
             "no_usable_face" => Self::NoUsableFace,
+            "legacy_templates" => Self::LegacyTemplates,
+            "pipeline_mismatch" => Self::PipelineMismatch,
             "capture" => Self::Capture,
             "detect" => Self::Detect,
             "align" => Self::Align,
@@ -271,6 +278,44 @@ mod tests {
             ErrorCode::from_app_code("no_enrollment"),
             ErrorCode::NoEnrollment
         );
+        assert_eq!(
+            ErrorCode::from_app_code("pipeline_mismatch"),
+            ErrorCode::PipelineMismatch
+        );
+        assert_eq!(
+            ErrorCode::from_app_code("legacy_templates"),
+            ErrorCode::LegacyTemplates
+        );
         assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn known_app_codes_never_collapse_to_internal() {
+        for code in [
+            "unhealthy",
+            "busy",
+            "no_enrollment",
+            "already_enrolled",
+            "no_usable_face",
+            "legacy_templates",
+            "pipeline_mismatch",
+            "capture",
+            "detect",
+            "align",
+            "liveness",
+            "not_live",
+            "pose",
+            "not_frontal",
+            "embed",
+            "embed_aggregate",
+            "store",
+            "invalid_config",
+        ] {
+            assert_ne!(
+                ErrorCode::from_app_code(code),
+                ErrorCode::Internal,
+                "{code}"
+            );
+        }
     }
 }
