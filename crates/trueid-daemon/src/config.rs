@@ -1,5 +1,10 @@
 //! Daemon YAML config. Core does not read this file; [`crate::composition`] maps it
 //! onto `trueid_core` types and outbound adapter constructors.
+//!
+//! Resolution order:
+//! 1. `TRUEID_CONFIG` env
+//! 2. `/etc/trueid/config.yaml`
+//! 3. (dev only) `TRUEID_DEV=1` → bundled crate config, then `./config/config.yaml`
 
 use serde::Deserialize;
 use std::fs;
@@ -7,14 +12,19 @@ use std::io;
 use std::path::PathBuf;
 
 use trueid_core::{StreamLimits, StreamingPolicy};
+use trueid_ipc::DEFAULT_SOCKET_PATH;
 
 const SYSTEM_CONFIG: &str = "/etc/trueid/config.yaml";
 const BUNDLED_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/config/config.yaml");
+pub const CONFIG_ENV: &str = "TRUEID_CONFIG";
+pub const DEV_ENV: &str = "TRUEID_DEV";
+pub const ALLOW_MOCKS_ENV: &str = "TRUEID_ALLOW_MOCKS";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub logging: LoggingConfig,
+    pub ipc: IpcConfig,
     pub camera: CameraConfig,
     pub models: ModelsConfig,
     pub paths: PathsConfig,
@@ -26,6 +36,15 @@ pub struct Config {
 #[serde(default)]
 pub struct LoggingConfig {
     pub level: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct IpcConfig {
+    /// Absolute path; overridden by `TRUEID_SOCKET` when set.
+    pub socket_path: String,
+    /// Octal mode as integer (e.g. 432 == 0o660).
+    pub socket_mode: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -59,6 +78,7 @@ pub struct ModelsConfig {
 #[serde(default)]
 pub struct PathsConfig {
     pub templates: String,
+    pub runtime_dir: String,
     pub debug_aligned_faces: Option<String>,
     pub debug_v4l_frames: Option<String>,
 }
@@ -67,7 +87,7 @@ pub struct PathsConfig {
 #[serde(default)]
 pub struct VerificationConfig {
     pub match_threshold: f32,
-    /// Enroll vs verify streaming limits (warmup discard + max frames). Matches [`trueid_core::StreamingPolicy`] defaults when omitted.
+    /// Enroll vs verify streaming limits (warmup discard + max frames).
     pub capture: CapturePolicyYaml,
 }
 
@@ -129,6 +149,15 @@ impl Default for LoggingConfig {
     }
 }
 
+impl Default for IpcConfig {
+    fn default() -> Self {
+        Self {
+            socket_path: DEFAULT_SOCKET_PATH.to_string(),
+            socket_mode: 0o660,
+        }
+    }
+}
+
 impl Default for CameraConfig {
     fn default() -> Self {
         Self {
@@ -157,6 +186,7 @@ impl Default for PathsConfig {
     fn default() -> Self {
         Self {
             templates: "/var/lib/trueid/templates".to_string(),
+            runtime_dir: "/run/trueid".to_string(),
             debug_aligned_faces: None,
             debug_v4l_frames: None,
         }
@@ -172,35 +202,90 @@ impl Default for VerificationConfig {
     }
 }
 
-fn resolve_config_path() -> io::Result<PathBuf> {
-    let candidates = [
-        PathBuf::from(SYSTEM_CONFIG),
-        PathBuf::from(BUNDLED_CONFIG),
-        PathBuf::from("config/config.yaml"),
-    ];
-    for path in &candidates {
-        if path.exists() {
-            return Ok(path.clone());
-        }
+impl Config {
+    pub fn uses_mocks(&self) -> bool {
+        self.camera.mock
+            || self.development.mock_embedder
+            || self.development.mock_detector
+            || self.development.passthrough_aligner
+            || self.development.passthrough_pose_estimator
     }
+
+    pub fn refuse_mocks_unless_allowed(&self) -> io::Result<()> {
+        if !self.uses_mocks() {
+            return Ok(());
+        }
+        let allowed = std::env::var_os(ALLOW_MOCKS_ENV).is_some_and(|v| v != "0");
+        if allowed {
+            tracing::warn!(
+                "development mocks enabled ({ALLOW_MOCKS_ENV} set); not for production auth"
+            );
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to start with development mocks enabled; \
+                 set {ALLOW_MOCKS_ENV}=1 to override (local/dev only)"
+            ),
+        ))
+    }
+}
+
+fn resolve_config_path() -> io::Result<PathBuf> {
+    if let Some(p) = std::env::var_os(CONFIG_ENV) {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{CONFIG_ENV} set but file missing: {}", path.display()),
+        ));
+    }
+
+    let system = PathBuf::from(SYSTEM_CONFIG);
+    if system.is_file() {
+        return Ok(system);
+    }
+
+    let dev = std::env::var_os(DEV_ENV).is_some_and(|v| v != "0");
+    if dev {
+        for path in [
+            PathBuf::from(BUNDLED_CONFIG),
+            PathBuf::from("config/config.yaml"),
+        ] {
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{DEV_ENV}=1 but no bundled config found (tried {BUNDLED_CONFIG}, config/config.yaml)"
+            ),
+        ));
+    }
+
     Err(io::Error::new(
         io::ErrorKind::NotFound,
         format!(
-            "no config found (tried {SYSTEM_CONFIG}, bundled crate config, config/config.yaml)"
+            "no config found; set {CONFIG_ENV}, install {SYSTEM_CONFIG}, or set {DEV_ENV}=1 for local bundled config"
         ),
     ))
 }
 
-pub fn load_config() -> io::Result<Config> {
+pub fn load_config() -> io::Result<(Config, PathBuf)> {
     let path = resolve_config_path()?;
     let contents = fs::read_to_string(&path)
         .map_err(|e| io::Error::new(e.kind(), format!("failed to read {}: {e}", path.display())))?;
-    serde_yaml::from_str(&contents).map_err(|e| {
+    let cfg: Config = serde_yaml::from_str(&contents).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid YAML in {}: {e}", path.display()),
         )
-    })
+    })?;
+    Ok((cfg, path))
 }
 
 #[cfg(test)]
@@ -220,5 +305,13 @@ mod tests {
     #[test]
     fn rejects_invalid_yaml() {
         assert!(serde_yaml::from_str::<Config>("logging: [").is_err());
+    }
+
+    #[test]
+    fn uses_mocks_detects_flags() {
+        let mut cfg = Config::default();
+        assert!(!cfg.uses_mocks());
+        cfg.camera.mock = true;
+        assert!(cfg.uses_mocks());
     }
 }

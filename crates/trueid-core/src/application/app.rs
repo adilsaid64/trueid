@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::domain::error::DomainError;
-use crate::domain::{Embedding, Frame, TemplateBundle, UserId};
+use crate::domain::{Embedding, TemplateBundle, UserId};
 use crate::ports::{
-    CaptureError, EmbeddingMatcher, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator,
-    Health, HealthStatus, LivenessChecker, LivenessError, PoseError, TemplateStore, VideoSession,
-    VideoSource,
+    EmbeddingMatcher, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator, Health,
+    HealthStatus, LivenessChecker, TemplateStore, VideoSession, VideoSource,
 };
 
 use super::error::AppError;
+use super::pipeline::FacePipeline;
+use super::progress::{NoopProgress, Progress};
 use super::verification_decision::{VerificationDecider, template_quorum_required};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +32,9 @@ impl StreamLimits {
         }
     }
 
-    pub fn validate(self) -> Result<Self, CaptureError> {
+    pub fn validate(self) -> Result<Self, AppError> {
         if self.max_frames == 0 {
-            return Err(CaptureError::Failed(
+            return Err(AppError::InvalidConfig(
                 "StreamLimits.max_frames must be >= 1".into(),
             ));
         }
@@ -72,11 +73,7 @@ pub struct TrueIdAppDeps {
 pub struct TrueIdApp {
     health: Arc<dyn Health>,
     video: Arc<dyn VideoSource>,
-    detector: Arc<dyn FaceDetector>,
-    aligner: Arc<dyn FaceAligner>,
-    pose_estimator: Arc<dyn FacePoseEstimator>,
-    liveness: Arc<dyn LivenessChecker>,
-    face_embedder: Arc<dyn FaceEmbedder>,
+    pipeline: FacePipeline,
     template_store: Arc<dyn TemplateStore>,
     verification: VerificationDecider,
     streaming: StreamingPolicy,
@@ -87,11 +84,13 @@ impl TrueIdApp {
         Self {
             health: deps.health,
             video: deps.video,
-            detector: deps.detector,
-            aligner: deps.aligner,
-            pose_estimator: deps.pose_estimator,
-            liveness: deps.liveness,
-            face_embedder: deps.face_embedder,
+            pipeline: FacePipeline::new(
+                deps.detector,
+                deps.aligner,
+                deps.pose_estimator,
+                deps.liveness,
+                deps.face_embedder,
+            ),
             template_store: deps.template_store,
             verification: VerificationDecider::new(deps.matcher.clone()),
             streaming: deps.streaming,
@@ -115,9 +114,12 @@ impl TrueIdApp {
     fn open_capture(
         &self,
         limits: StreamLimits,
+        progress: &dyn Progress,
     ) -> Result<(Box<dyn VideoSession>, StreamLimits), AppError> {
         let limits = limits.validate()?;
+        progress.report("open_session", None);
         let mut session = self.video.open_session()?;
+        progress.report("warmup", None);
         for i in 0..limits.warmup_discard {
             session.next_frame()?;
             tracing::trace!(frame = i, "warmup discard");
@@ -125,88 +127,15 @@ impl TrueIdApp {
         Ok((session, limits))
     }
 
-    fn try_align_face_from_frame(&self, frame: &Frame) -> Result<Option<Frame>, AppError> {
-        let t0 = Instant::now();
-
-        let Some(det) = self.detector.detect_primary(frame)? else {
-            tracing::debug!(
-                w = frame.width(),
-                h = frame.height(),
-                elapsed_ms = t0.elapsed().as_millis(),
-                "pipeline: detect → no face"
-            );
-            return Ok(None);
-        };
-        tracing::debug!(
-            w = frame.width(),
-            h = frame.height(),
-            bbox = ?det.bbox,
-            has_landmarks = det.landmarks.is_some(),
-            "pipeline: detect → face"
-        );
-
-        let t_align = Instant::now();
-        let aligned: Frame = self.aligner.align(frame, &det)?;
-        tracing::trace!(
-            elapsed_ms = t_align.elapsed().as_millis(),
-            "pipeline: align ok"
-        );
-
-        match self.pose_estimator.check_frontal(&aligned, &det) {
-            Ok(()) => {}
-            Err(PoseError::NotFrontal) => {
-                tracing::info!(
-                    w = frame.width(),
-                    h = frame.height(),
-                    elapsed_ms = t0.elapsed().as_millis(),
-                    "discarding frame: pose not frontal (head not toward camera)"
-                );
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
-        }
-
-        Ok(Some(aligned))
-    }
-
-    fn try_embed_from_frame(&self, frame: &Frame) -> Result<Option<Embedding>, AppError> {
-        let t0 = Instant::now();
-        let Some(aligned) = self.try_align_face_from_frame(frame)? else {
-            return Ok(None);
-        };
-        match self.liveness.verify_live(&aligned) {
-            Ok(()) => {}
-            Err(LivenessError::NotLive) => {
-                tracing::debug!(
-                    elapsed_ms = t0.elapsed().as_millis(),
-                    "pipeline: liveness → not live"
-                );
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
-        }
-
-        let t_emb = Instant::now();
-        let emb = self.face_embedder.embed(&aligned)?;
-        let summ = emb.summary();
-        tracing::debug!(
-            dim = emb.dim(),
-            embed_ms = t_emb.elapsed().as_millis(),
-            total_ms = t0.elapsed().as_millis(),
-            probe_min = summ.min,
-            probe_max = summ.max,
-            probe_mean = summ.mean,
-            probe_l2 = summ.l2_norm,
-            "pipeline: embed ok"
-        );
-        Ok(Some(emb))
-    }
-
-    fn collect_embeddings(
+    /// Pull up to `limits.max_frames` embeddings. `early_stop` sees the probes
+    /// so far (including skipped frames as `None`) and may end the burst early.
+    fn pull_probes(
         &self,
         op: &'static str,
         limits: StreamLimits,
-    ) -> Result<Vec<Embedding>, AppError> {
+        progress: &dyn Progress,
+        mut early_stop: impl FnMut(&[Option<Embedding>]) -> bool,
+    ) -> Result<Vec<Option<Embedding>>, AppError> {
         tracing::info!(
             op,
             warmup_discard = limits.warmup_discard,
@@ -215,38 +144,46 @@ impl TrueIdApp {
         );
 
         let t_stream = Instant::now();
-        let (mut session, limits) = self.open_capture(limits)?;
-        let mut embeddings = Vec::new();
+        let (mut session, limits) = self.open_capture(limits, progress)?;
+        let mut probes = Vec::with_capacity(limits.max_frames as usize);
         for i in 0..limits.max_frames {
+            progress.report("frame", Some(i));
             let frame = session.next_frame()?;
-            if let Some(e) = self.try_embed_from_frame(&frame)? {
-                tracing::debug!(
-                    op,
-                    frame_index = i,
-                    dim = e.dim(),
-                    "frame contributed embedding"
-                );
-                embeddings.push(e);
-            } else {
+            let emb = self.pipeline.try_embed(&frame)?;
+            if emb.is_none() {
                 tracing::debug!(op, frame_index = i, "frame skipped");
+            } else {
+                tracing::debug!(op, frame_index = i, "frame contributed embedding");
+            }
+            probes.push(emb);
+            if early_stop(&probes) {
+                tracing::info!(
+                    op,
+                    frames_tried = probes.len(),
+                    elapsed_ms = t_stream.elapsed().as_millis(),
+                    "stream early stop"
+                );
+                return Ok(probes);
             }
         }
 
         tracing::info!(
             op,
-            collected = embeddings.len(),
+            collected = probes.iter().flatten().count(),
             elapsed_ms = t_stream.elapsed().as_millis(),
             "stream processed"
         );
-        Ok(embeddings)
+        Ok(probes)
     }
 
     fn template_from_capture(
         &self,
         op: &'static str,
         limits: StreamLimits,
+        progress: &dyn Progress,
     ) -> Result<Embedding, AppError> {
-        let embeddings = self.collect_embeddings(op, limits)?;
+        let probes = self.pull_probes(op, limits, progress, |_| false)?;
+        let embeddings: Vec<Embedding> = probes.into_iter().flatten().collect();
         if embeddings.is_empty() {
             tracing::warn!(op, "no usable embeddings from any frame");
             return Err(DomainError::NoUsableFaceInCapture.into());
@@ -267,6 +204,10 @@ impl TrueIdApp {
     }
 
     pub fn verify(&self, user: &UserId) -> Result<bool, AppError> {
+        self.verify_with(user, &NoopProgress)
+    }
+
+    pub fn verify_with(&self, user: &UserId, progress: &dyn Progress) -> Result<bool, AppError> {
         let span = tracing::info_span!("verify", uid = user.0);
         let _g = span.enter();
         self.require_healthy()?;
@@ -281,44 +222,10 @@ impl TrueIdApp {
             "verify: templates loaded"
         );
 
-        tracing::info!(
-            warmup_discard = self.streaming.verify.warmup_discard,
-            max_frames = self.streaming.verify.max_frames,
-            "verify: stream limits"
-        );
-
         let t_stream = Instant::now();
-        let (mut session, limits) = self.open_capture(self.streaming.verify)?;
-
-        let mut probes: Vec<Option<Embedding>> = Vec::with_capacity(limits.max_frames as usize);
-        for _ in 0..limits.max_frames {
-            let frame = session.next_frame()?;
-            let emb = self.try_embed_from_frame(&frame)?;
-            if emb.is_none() {
-                tracing::debug!(
-                    frame_index = probes.len(),
-                    "verify: frame produced no embedding"
-                );
-            }
-            probes.push(emb);
-
-            let outcome = self.verification.verify_burst(&bundle, &probes);
-            if outcome.accepted {
-                tracing::info!(
-                    frames_tried = probes.len(),
-                    elapsed_ms = t_stream.elapsed().as_millis(),
-                    "verify: accept"
-                );
-                return Ok(true);
-            }
-        }
-
-        tracing::info!(
-            frames = probes.len(),
-            with_embedding = probes.iter().filter(|x| x.is_some()).count(),
-            elapsed_ms = t_stream.elapsed().as_millis(),
-            "verify: stream processed"
-        );
+        let probes = self.pull_probes("verify", self.streaming.verify, progress, |probes| {
+            self.verification.verify_burst(&bundle, probes).accepted
+        })?;
 
         let outcome = self.verification.verify_burst(&bundle, &probes);
         tracing::info!(
@@ -334,6 +241,10 @@ impl TrueIdApp {
     }
 
     pub fn enroll(&self, user: &UserId) -> Result<(), AppError> {
+        self.enroll_with(user, &NoopProgress)
+    }
+
+    pub fn enroll_with(&self, user: &UserId, progress: &dyn Progress) -> Result<(), AppError> {
         let span = tracing::info_span!("enroll", uid = user.0);
         let _g = span.enter();
         self.require_healthy()?;
@@ -346,7 +257,7 @@ impl TrueIdApp {
             return Err(DomainError::AlreadyEnrolled.into());
         }
 
-        let template = self.template_from_capture("enroll", self.streaming.enroll)?;
+        let template = self.template_from_capture("enroll", self.streaming.enroll, progress)?;
         let mut bundle = TemplateBundle::empty();
         bundle.templates.push(template);
         self.template_store.save_all(user, &bundle)?;
@@ -355,6 +266,14 @@ impl TrueIdApp {
     }
 
     pub fn add_template(&self, user: &UserId) -> Result<(), AppError> {
+        self.add_template_with(user, &NoopProgress)
+    }
+
+    pub fn add_template_with(
+        &self,
+        user: &UserId,
+        progress: &dyn Progress,
+    ) -> Result<(), AppError> {
         let span = tracing::info_span!("add_template", uid = user.0);
         let _g = span.enter();
         self.require_healthy()?;
@@ -365,7 +284,7 @@ impl TrueIdApp {
             "add_template: loaded existing"
         );
 
-        let new_t = self.template_from_capture("add_template", self.streaming.enroll)?;
+        let new_t = self.template_from_capture("add_template", self.streaming.enroll, progress)?;
         bundle.templates.push(new_t);
         tracing::info!(
             templates = bundle.templates.len(),

@@ -4,6 +4,9 @@ use crate::domain::{Frame, StreamModality};
 
 #[derive(Debug, Error)]
 pub enum CaptureError {
+    #[error("camera busy")]
+    Busy,
+
     #[error("{0}")]
     Failed(String),
 }

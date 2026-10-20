@@ -1,5 +1,5 @@
-//! Outbound `Health`: always-healthy stub.
+//! Outbound `Health`: probe the live camera path.
 
-mod default;
+mod probe;
 
-pub use default::DefaultHealth;
+pub use probe::ProbeHealth;

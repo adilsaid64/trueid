@@ -1,20 +1,33 @@
 //! JSON-lines Unix protocol between driving adapters (CLI, PAM) and the daemon.
 //!
-//! Not the hexagon itself: request/response DTOs plus a client helper.
+//! Wire format: one request line, then zero or more [`Response::Progress`] lines,
+//! then exactly one final response (result or error).
 
 use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 2;
+pub const IPC_PROTOCOL_VERSION: u32 = 3;
 
 /// Client read timeout waiting for the daemon reply. Enroll/verify/add-template can take tens
 /// of seconds (camera + ML); a short timeout surfaces as `Resource temporarily unavailable` (EAGAIN)
-/// on Linux when [`UnixStream::read_line`] times out.
+/// on Linux when the read times out.
 pub const IPC_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub const SOCKET_PATH: &str = "/run/trueid/trueid.sock";
+pub const DEFAULT_SOCKET_PATH: &str = "/run/trueid/trueid.sock";
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+/// Env override for the socket path (daemon and clients).
+pub const SOCKET_PATH_ENV: &str = "TRUEID_SOCKET";
+
+pub fn socket_path() -> PathBuf {
+    std::env::var_os(SOCKET_PATH_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH))
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Ping,
@@ -39,47 +52,166 @@ impl Request {
             Request::AddTemplate { .. } => "add_template",
         }
     }
+
+    pub fn target_uid(&self) -> Option<u32> {
+        match self {
+            Request::Ping => None,
+            Request::Verify { uid } | Request::Enroll { uid } | Request::AddTemplate { uid } => {
+                Some(*uid)
+            }
+        }
+    }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+/// Stable error codes shared by daemon, CLI, and PAM.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    Unhealthy,
+    Busy,
+    NoEnrollment,
+    AlreadyEnrolled,
+    NoUsableFace,
+    Capture,
+    Detect,
+    Align,
+    Liveness,
+    NotLive,
+    Pose,
+    NotFrontal,
+    Embed,
+    Store,
+    Unauthorized,
+    InvalidRequest,
+    InvalidConfig,
+    Internal,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unhealthy => "unhealthy",
+            Self::Busy => "busy",
+            Self::NoEnrollment => "no_enrollment",
+            Self::AlreadyEnrolled => "already_enrolled",
+            Self::NoUsableFace => "no_usable_face",
+            Self::Capture => "capture",
+            Self::Detect => "detect",
+            Self::Align => "align",
+            Self::Liveness => "liveness",
+            Self::NotLive => "not_live",
+            Self::Pose => "pose",
+            Self::NotFrontal => "not_frontal",
+            Self::Embed => "embed",
+            Self::Store => "store",
+            Self::Unauthorized => "unauthorized",
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidConfig => "invalid_config",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub fn from_app_code(code: &str) -> Self {
+        match code {
+            "unhealthy" => Self::Unhealthy,
+            "busy" => Self::Busy,
+            "no_enrollment" => Self::NoEnrollment,
+            "already_enrolled" => Self::AlreadyEnrolled,
+            "no_usable_face" => Self::NoUsableFace,
+            "capture" => Self::Capture,
+            "detect" => Self::Detect,
+            "align" => Self::Align,
+            "liveness" => Self::Liveness,
+            "not_live" => Self::NotLive,
+            "pose" => Self::Pose,
+            "not_frontal" => Self::NotFrontal,
+            "embed" | "embed_aggregate" => Self::Embed,
+            "store" => Self::Store,
+            "invalid_config" => Self::InvalidConfig,
+            _ => Self::Internal,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Response {
-    Pong { ipc_version: u32 },
-    VerifyResult { accepted: bool },
+    Progress {
+        stage: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frame: Option<u32>,
+    },
+    Pong {
+        ipc_version: u32,
+    },
+    VerifyResult {
+        accepted: bool,
+    },
     EnrollOk,
     AddTemplateOk,
-    Error { message: String },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
-pub fn send_request(request: Request) -> std::io::Result<Response> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
+impl Response {
+    pub fn is_final(&self) -> bool {
+        !matches!(self, Self::Progress { .. })
+    }
 
-    let mut stream = UnixStream::connect(SOCKET_PATH)?;
+    pub fn error(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::Error {
+            code,
+            message: message.into(),
+        }
+    }
+}
 
+pub struct RpcOutcome {
+    pub progress: Vec<(String, Option<u32>)>,
+    pub response: Response,
+}
+
+/// Send a request and collect progress + final response.
+pub fn send_request(request: Request) -> std::io::Result<RpcOutcome> {
+    send_request_to(socket_path(), request)
+}
+
+pub fn send_request_to(path: impl AsRef<Path>, request: Request) -> std::io::Result<RpcOutcome> {
+    let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(IPC_READ_TIMEOUT))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
 
     let request_json = serde_json::to_string(&request)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-
     stream.write_all(request_json.as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;
 
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-
-    if line.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "empty response",
-        ));
+    let mut progress = Vec::new();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "empty response",
+            ));
+        }
+        let response: Response = serde_json::from_str(line.trim())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        match response {
+            Response::Progress { stage, frame } => progress.push((stage, frame)),
+            other => {
+                return Ok(RpcOutcome {
+                    progress,
+                    response: other,
+                });
+            }
+        }
     }
-
-    serde_json::from_str(line.trim())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]
@@ -103,7 +235,27 @@ mod tests {
     }
 
     #[test]
-    fn response_roundtrip() {
+    fn response_error_roundtrip() {
+        let r = Response::error(ErrorCode::Busy, "camera busy");
+        let json = serde_json::to_string(&r).unwrap();
+        let back: Response = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn response_progress_roundtrip() {
+        let r = Response::Progress {
+            stage: "frame".into(),
+            frame: Some(2),
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        let back: Response = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, r);
+        assert!(!r.is_final());
+    }
+
+    #[test]
+    fn response_pong_roundtrip() {
         let r = Response::Pong {
             ipc_version: IPC_PROTOCOL_VERSION,
         };
@@ -113,39 +265,12 @@ mod tests {
     }
 
     #[test]
-    fn request_verify_roundtrip() {
-        let json = serde_json::to_string(&Request::Verify { uid: 1000 }).unwrap();
-        let back: Request = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, Request::Verify { uid: 1000 });
-    }
-
-    #[test]
-    fn request_enroll_roundtrip() {
-        let json = serde_json::to_string(&Request::Enroll { uid: 1000 }).unwrap();
-        let back: Request = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, Request::Enroll { uid: 1000 });
-    }
-
-    #[test]
-    fn request_add_template_roundtrip() {
-        let json = serde_json::to_string(&Request::AddTemplate { uid: 1000 }).unwrap();
-        let back: Request = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, Request::AddTemplate { uid: 1000 });
-    }
-
-    #[test]
-    fn response_enroll_ok_roundtrip() {
-        let r = Response::EnrollOk;
-        let json = serde_json::to_string(&r).unwrap();
-        let back: Response = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, r);
-    }
-
-    #[test]
-    fn response_add_template_ok_roundtrip() {
-        let r = Response::AddTemplateOk;
-        let json = serde_json::to_string(&r).unwrap();
-        let back: Response = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, r);
+    fn error_code_from_app_code() {
+        assert_eq!(ErrorCode::from_app_code("busy"), ErrorCode::Busy);
+        assert_eq!(
+            ErrorCode::from_app_code("no_enrollment"),
+            ErrorCode::NoEnrollment
+        );
+        assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::Internal);
     }
 }

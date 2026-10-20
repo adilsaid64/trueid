@@ -15,6 +15,8 @@ use crate::adapters::outbound;
 use crate::config::Config;
 
 pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
+    cfg.refuse_mocks_unless_allowed()?;
+
     let use_rgb = cfg.camera.enable_rgb;
     let use_ir = cfg.camera.enable_ir;
     if use_rgb == use_ir {
@@ -58,7 +60,8 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
             .map_err(|e| {
                 std::io::Error::other(format!(
                     "camera open failed (index {index}): {e}. \
-                     Set `camera.mock: true` in config to run without a device."
+                     Set `camera.mock: true` and {ALLOW}=1 for local mock mode.",
+                    ALLOW = crate::config::ALLOW_MOCKS_ENV
                 ))
             })?,
         )
@@ -120,8 +123,10 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
         ),
     };
 
+    let health = Arc::new(outbound::ProbeHealth::new(Arc::clone(&video)));
+
     Ok(Arc::new(TrueIdApp::new(TrueIdAppDeps {
-        health: Arc::new(outbound::DefaultHealth),
+        health,
         video,
         detector,
         aligner,

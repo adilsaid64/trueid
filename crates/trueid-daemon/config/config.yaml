@@ -1,7 +1,13 @@
 # Install copy: /etc/trueid/config.yaml
+# Local override: TRUEID_CONFIG=/path/to/this/file TRUEID_DEV=1 TRUEID_ALLOW_MOCKS=1
 
 logging:
   level: info
+
+ipc:
+  socket_path: /run/trueid/trueid.sock
+  # 0660 — group members (e.g. via ACLs) can connect; peercred still gates ops.
+  socket_mode: 432
 
 camera:
   rgb_index: 0
@@ -21,13 +27,12 @@ models:
 
 paths:
   templates: /var/lib/trueid/templates
+  runtime_dir: /run/trueid
   # debug_aligned_faces: /tmp/trueid-aligned
-  # Decoded V4L output (PNG per frame): rgb/ and ir/ subdirs, one folder per burst.
   # debug_v4l_frames: /tmp/trueid-v4l
 
 verification:
   match_threshold: 0.70
-  # Streaming: discard N warmup frames, then pull at most M frames per operation (enroll vs verify).
   capture:
     enroll:
       warmup_discard: 2
@@ -36,6 +41,7 @@ verification:
       warmup_discard: 2
       max_frames: 3
 
+# All of these require TRUEID_ALLOW_MOCKS=1 or the daemon refuses to start.
 development:
   mock_embedder: false
   mock_detector: false

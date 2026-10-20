@@ -400,9 +400,7 @@ impl VideoSource for V4lVideoSource {
             .lock()
             .map_err(|_| CaptureError::Failed("camera busy mutex poisoned".into()))?;
         if *busy {
-            return Err(CaptureError::Failed(
-                "camera already has an active streaming session".into(),
-            ));
+            return Err(CaptureError::Busy);
         }
         *busy = true;
         drop(busy);

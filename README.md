@@ -104,11 +104,12 @@ sudo vim /etc/trueid/config.yaml
 
 Important keys:
 
-- **Camera:** `enable_rgb` / `enable_ir` (one true), `rgb_index` / `ir_index`, resolution, `mock` for dev without hardware.
-- **Paths:** `paths.templates` must be writable by the daemon user (often `/var/lib/trueid/templates`).
+- **Camera:** `enable_rgb` / `enable_ir` (one true), `rgb_index` / `ir_index`, resolution. `mock` (and other `development.*` flags) require `TRUEID_ALLOW_MOCKS=1` or the daemon refuses to start.
+- **IPC:** `ipc.socket_path` (overridable with `TRUEID_SOCKET`), `ipc.socket_mode` (default `0660`). Clients are authorized via `SO_PEERCRED` (root → any uid; others → self only).
+- **Paths:** `paths.templates` and `paths.runtime_dir` (instance lock + socket parent).
 - **Verification:** `verification.match_threshold`, and `verification.capture` with `warmup_discard` plus **`max_frames`** per operation (enroll vs verify). Legacy YAML may still use `frame_count`; it is accepted as an alias for `max_frames`.
 
-Enroll/verify can take **tens of seconds** (camera + models). The CLI waits up to the IPC read timeout (see `trueid_ipc::IPC_READ_TIMEOUT`).
+Enroll/verify can take **tens of seconds** (camera + models). The CLI waits up to the IPC read timeout (see `trueid_ipc::IPC_READ_TIMEOUT`) and prints progress lines.
 
 Then restart the service, e.g. `sudo systemctl restart trueid`.
 

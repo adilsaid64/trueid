@@ -5,4 +5,4 @@
 
 mod ipc;
 
-pub use ipc::run_unix_socket;
+pub use ipc::{IpcServerConfig, run_unix_socket};

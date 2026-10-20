@@ -5,4 +5,6 @@
 
 pub mod app;
 pub mod error;
+pub mod pipeline;
+pub mod progress;
 pub mod verification_decision;

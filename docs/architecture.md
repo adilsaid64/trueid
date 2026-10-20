@@ -24,6 +24,15 @@ crates/
 
 Driving adapters call `TrueIdApp` methods. They never construct V4L or ONNX types. Outbound adapters implement `trueid_core::ports`. Core has no camera, ONNX, filesystem, or YAML dependencies.
 
+## Runtime contracts
+
+- **Single instance:** flock on `$runtime_dir/daemon.lock`.
+- **Socket:** path from `TRUEID_SOCKET` or `ipc.socket_path`; mode from `ipc.socket_mode` (default `0660`).
+- **AuthZ:** `SO_PEERCRED` — root may act for any uid; other peers only for their own uid. Ping is open to anyone who can connect.
+- **Concurrency:** one thread per IPC connection; camera sessions return `busy` when exclusive.
+- **Mocks:** any `development.*` / `camera.mock` flag requires `TRUEID_ALLOW_MOCKS=1`.
+- **IPC v3:** progress lines, then a final response; errors include a stable `code`.
+
 ## Where to add something
 
 | I want to… | Go here |

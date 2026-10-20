@@ -1,5 +1,8 @@
-use std::fs;
+//! JSON template store with process-local mutex + OS flock for multi-instance safety.
+
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -40,8 +43,20 @@ impl TemplateFile {
     }
 }
 
+struct FsLockGuard<'a> {
+    file: &'a File,
+}
+
+impl Drop for FsLockGuard<'_> {
+    fn drop(&mut self) {
+        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 pub struct FileTemplateStore {
     root: PathBuf,
+    lock_file: File,
+    /// Intra-process serialization (flock is per-fd; threads share the fd).
     lock: Mutex<()>,
 }
 
@@ -51,8 +66,17 @@ impl FileTemplateStore {
         fs::create_dir_all(&root).map_err(|e| {
             StoreError::Failed(format!("create template dir {}: {e}", root.display()))
         })?;
+        let lock_path = root.join(".store.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| StoreError::Failed(format!("open store lock: {e}")))?;
         Ok(Self {
             root,
+            lock_file,
             lock: Mutex::new(()),
         })
     }
@@ -60,11 +84,30 @@ impl FileTemplateStore {
     fn path_for(&self, user: &UserId) -> PathBuf {
         self.root.join(format!("{}.json", user.0))
     }
+
+    fn acquire(&self) -> Result<(std::sync::MutexGuard<'_, ()>, FsLockGuard<'_>), StoreError> {
+        let thread = self
+            .lock
+            .lock()
+            .map_err(|_| StoreError::Failed("lock poisoned".into()))?;
+        let rc = unsafe { libc::flock(self.lock_file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(StoreError::Failed(format!(
+                "flock: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok((
+            thread,
+            FsLockGuard {
+                file: &self.lock_file,
+            },
+        ))
+    }
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
     let tmp = path.with_extension("tmp");
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         let mut file = fs::OpenOptions::new()
@@ -78,20 +121,13 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
             .map_err(|e| StoreError::Failed(e.to_string()))?;
         file.sync_all().ok();
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(&tmp, contents).map_err(|e| StoreError::Failed(e.to_string()))?;
-    }
     fs::rename(&tmp, path).map_err(|e| StoreError::Failed(e.to_string()))?;
     Ok(())
 }
 
 impl TemplateStore for FileTemplateStore {
     fn load_all(&self, user: &UserId) -> Result<Option<TemplateBundle>, StoreError> {
-        let _g = self
-            .lock
-            .lock()
-            .map_err(|_| StoreError::Failed("lock poisoned".into()))?;
+        let _guards = self.acquire()?;
         let path = self.path_for(user);
         if !path.is_file() {
             return Ok(None);
@@ -107,10 +143,7 @@ impl TemplateStore for FileTemplateStore {
     }
 
     fn save_all(&self, user: &UserId, bundle: &TemplateBundle) -> Result<(), StoreError> {
-        let _g = self
-            .lock
-            .lock()
-            .map_err(|_| StoreError::Failed("lock poisoned".into()))?;
+        let _guards = self.acquire()?;
         let path = self.path_for(user);
         let body = TemplateFile::from_bundle(bundle);
         let json =

@@ -1,11 +1,47 @@
 [Unit]
-Description=TrueID Daemon
-After=network.target
+Description=TrueID facial authentication daemon
+Documentation=https://github.com/adilsaid64/trueid
+After=local-fs.target
+Before=display-manager.service
 
 [Service]
+Type=simple
 ExecStart=/usr/bin/trueid-daemon
-Restart=always
+Restart=on-failure
+RestartSec=2
+
+# Runtime socket + instance lock live here (/run/trueid).
 RuntimeDirectory=trueid
+RuntimeDirectoryMode=0750
+StateDirectory=trueid
+ConfigurationDirectory=trueid
+
+# Prefer the packaged config; override with Environment=TRUEID_CONFIG=…
+Environment=TRUEID_CONFIG=/etc/trueid/config.yaml
+
+# Hardening (daemon still needs camera + model/template paths).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+RestrictRealtime=true
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/trueid /run/trueid
+ReadOnlyPaths=/etc/trueid
+# Camera device access — adjust DeviceAllow for your /dev/videoN if needed.
+DeviceAllow=char-video4linux rw
+DevicePolicy=closed
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Runs as root so it can open /dev/video* and serve PAM. Socket mode 0660
+# plus SO_PEERCRED still restrict who may enroll/verify which uid.
 
 [Install]
 WantedBy=multi-user.target

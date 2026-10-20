@@ -10,6 +10,7 @@ pub mod ports;
 
 pub use application::app::{StreamLimits, StreamingPolicy, TrueIdApp, TrueIdAppDeps};
 pub use application::error::AppError;
+pub use application::progress::{NoopProgress, Progress};
 pub use application::verification_decision::{BurstVerificationOutcome, VerificationDecider};
 pub use domain::error::DomainError;
 pub use domain::{

@@ -3,7 +3,7 @@
 use libc::{c_char, c_int, getpwnam_r, passwd, uid_t};
 use std::ffi::CStr;
 use std::ptr;
-use trueid_ipc::{Request, Response, send_request};
+use trueid_ipc::{ErrorCode, Request, Response, send_request};
 
 #[repr(C)]
 pub struct pam_handle_t {
@@ -22,6 +22,7 @@ const PAM_SUCCESS: c_int = 0;
 const PAM_SERVICE_ERR: c_int = 3;
 const PAM_AUTH_ERR: c_int = 7;
 const PAM_USER_UNKNOWN: c_int = 10;
+const PAM_AUTHINFO_UNAVAIL: c_int = 9;
 
 fn lookup_uid(username: &CStr) -> Result<uid_t, c_int> {
     let mut pwd = passwd {
@@ -57,6 +58,17 @@ fn lookup_uid(username: &CStr) -> Result<uid_t, c_int> {
     Ok(pwd.pw_uid)
 }
 
+fn map_daemon_error(code: ErrorCode) -> c_int {
+    match code {
+        ErrorCode::Busy => PAM_AUTHINFO_UNAVAIL,
+        ErrorCode::Unhealthy | ErrorCode::Capture | ErrorCode::Internal => PAM_AUTHINFO_UNAVAIL,
+        ErrorCode::Unauthorized => PAM_AUTH_ERR,
+        ErrorCode::NoEnrollment => PAM_AUTH_ERR,
+        ErrorCode::NoUsableFace | ErrorCode::NotLive | ErrorCode::NotFrontal => PAM_AUTH_ERR,
+        _ => PAM_AUTH_ERR,
+    }
+}
+
 fn authenticate_username(username: &CStr) -> c_int {
     let uid = match lookup_uid(username) {
         Ok(uid) => uid,
@@ -64,11 +76,13 @@ fn authenticate_username(username: &CStr) -> c_int {
     };
 
     match send_request(Request::Verify { uid }) {
-        Ok(Response::VerifyResult { accepted: true }) => PAM_SUCCESS,
-        Ok(Response::VerifyResult { accepted: false }) => PAM_AUTH_ERR,
-        Ok(Response::Error { .. }) => PAM_AUTH_ERR,
-        Ok(_) => PAM_SERVICE_ERR,
-        Err(_) => PAM_SERVICE_ERR,
+        Ok(outcome) => match outcome.response {
+            Response::VerifyResult { accepted: true } => PAM_SUCCESS,
+            Response::VerifyResult { accepted: false } => PAM_AUTH_ERR,
+            Response::Error { code, .. } => map_daemon_error(code),
+            _ => PAM_SERVICE_ERR,
+        },
+        Err(_) => PAM_AUTHINFO_UNAVAIL,
     }
 }
 
