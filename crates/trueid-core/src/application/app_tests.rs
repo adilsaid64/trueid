@@ -173,7 +173,6 @@ fn deps(
     store: Arc<dyn TemplateStore>,
     embed_out: Embedding,
 ) -> TrueIdAppDeps {
-    let dim = embed_out.dim();
     TrueIdAppDeps {
         health,
         video: Arc::new(TestVideo),
@@ -185,7 +184,6 @@ fn deps(
         template_store: store,
         matcher: Arc::new(ExactMatcher),
         streaming: StreamingPolicy::default(),
-        pipeline: PipelineFingerprint::new("test:const", StreamModality::Rgb, dim),
     }
 }
 

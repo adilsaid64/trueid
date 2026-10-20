@@ -15,7 +15,7 @@ mod matcher;
 mod template_store;
 mod video;
 
-pub use face_aligner::{CropFaceAligner, PassthroughFaceAligner};
+pub use face_aligner::{LandmarkWarpAligner, PassthroughFaceAligner};
 pub use face_detector::{FullFrameFaceDetector, build_face_detector};
 pub use face_embedder::{MockFaceEmbedder, build_face_embedder};
 pub use face_pose::{GeometricLandmarkPoseEstimator, PassthroughFacePoseEstimator};

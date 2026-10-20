@@ -49,7 +49,9 @@ impl TemplateFile {
         let pipeline = match self.pipeline {
             Some(p) => Some(PipelineFingerprint {
                 embedder_id: p.embedder_id,
-                modality: parse_modality(&p.modality)?,
+                modality: StreamModality::parse(&p.modality).ok_or_else(|| {
+                    StoreError::Failed(format!("unknown modality `{}`", p.modality))
+                })?,
                 embedding_dim: p.embedding_dim,
             }),
             None => None,
@@ -66,28 +68,13 @@ impl TemplateFile {
             schema_version: TEMPLATE_SCHEMA_VERSION,
             pipeline: bundle.pipeline.as_ref().map(|p| PipelineFile {
                 embedder_id: p.embedder_id.clone(),
-                modality: modality_str(p.modality).to_string(),
+                modality: p.modality.as_str().to_string(),
                 embedding_dim: p.embedding_dim,
             }),
             templates: bundle.templates.iter().map(|e| e.to_vec()).collect(),
             rgb: Vec::new(),
             ir: Vec::new(),
         }
-    }
-}
-
-fn modality_str(m: StreamModality) -> &'static str {
-    match m {
-        StreamModality::Rgb => "rgb",
-        StreamModality::Ir => "ir",
-    }
-}
-
-fn parse_modality(s: &str) -> Result<StreamModality, StoreError> {
-    match s {
-        "rgb" => Ok(StreamModality::Rgb),
-        "ir" => Ok(StreamModality::Ir),
-        other => Err(StoreError::Failed(format!("unknown modality `{other}`"))),
     }
 }
 

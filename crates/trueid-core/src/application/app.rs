@@ -16,55 +16,10 @@ use crate::ports::{
 use super::error::AppError;
 use super::pipeline::FacePipeline;
 use super::progress::{NoopProgress, Progress};
-use super::verification_decision::{VerificationDecider, template_quorum_required};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamLimits {
-    pub warmup_discard: u32,
-    pub max_frames: u32,
-}
-
-impl StreamLimits {
-    pub const fn new(warmup_discard: u32, max_frames: u32) -> Self {
-        Self {
-            warmup_discard,
-            max_frames,
-        }
-    }
-
-    pub fn validate(self) -> Result<Self, AppError> {
-        if self.max_frames == 0 {
-            return Err(AppError::InvalidConfig(
-                "StreamLimits.max_frames must be >= 1".into(),
-            ));
-        }
-        Ok(self)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamingPolicy {
-    pub enroll: StreamLimits,
-    pub verify: StreamLimits,
-}
-
-impl Default for StreamingPolicy {
-    fn default() -> Self {
-        Self {
-            enroll: StreamLimits::new(2, 5),
-            verify: StreamLimits::new(2, 3),
-        }
-    }
-}
-
-impl StreamingPolicy {
-    pub fn validate(self) -> Result<Self, AppError> {
-        Ok(Self {
-            enroll: self.enroll.validate()?,
-            verify: self.verify.validate()?,
-        })
-    }
-}
+use super::streaming::{StreamLimits, StreamingPolicy};
+use super::verification_decision::{
+    BurstVerificationOutcome, VerificationDecider, template_quorum_required,
+};
 
 pub struct TrueIdAppDeps {
     pub health: Arc<dyn Health>,
@@ -77,14 +32,12 @@ pub struct TrueIdAppDeps {
     pub template_store: Arc<dyn TemplateStore>,
     pub matcher: Arc<dyn EmbeddingMatcher>,
     pub streaming: StreamingPolicy,
-    /// Live pipeline identity stamped onto new enrollments.
-    pub pipeline: PipelineFingerprint,
 }
 
 pub struct TrueIdApp {
     health: Arc<dyn Health>,
     video: Arc<dyn VideoSource>,
-    pipeline: FacePipeline,
+    face_pipeline: FacePipeline,
     template_store: Arc<dyn TemplateStore>,
     verification: VerificationDecider,
     streaming: StreamingPolicy,
@@ -93,10 +46,15 @@ pub struct TrueIdApp {
 
 impl TrueIdApp {
     pub fn new(deps: TrueIdAppDeps) -> Self {
+        let fingerprint = PipelineFingerprint::new(
+            deps.face_embedder.embedder_id(),
+            deps.video.modality(),
+            deps.face_embedder.embedding_dim(),
+        );
         Self {
             health: deps.health,
             video: deps.video,
-            pipeline: FacePipeline::new(
+            face_pipeline: FacePipeline::new(
                 deps.detector,
                 deps.aligner,
                 deps.pose_estimator,
@@ -106,7 +64,7 @@ impl TrueIdApp {
             template_store: deps.template_store,
             verification: VerificationDecider::new(deps.matcher.clone()),
             streaming: deps.streaming,
-            fingerprint: deps.pipeline,
+            fingerprint,
         }
     }
 
@@ -142,7 +100,7 @@ impl TrueIdApp {
         let bundle = self
             .template_store
             .load_all(user)?
-            .filter(|b| b.has_any_enrollment())
+            .filter(|b| !b.is_empty())
             .ok_or(DomainError::NoEnrolledTemplate)?;
         self.ensure_pipeline_compatible(&bundle)?;
         Ok(bundle)
@@ -164,15 +122,16 @@ impl TrueIdApp {
         Ok((session, limits))
     }
 
-    /// Pull up to `limits.max_frames` embeddings. `early_stop` sees the probes
-    /// so far (including skipped frames as `None`) and may end the burst early.
-    fn pull_probes(
+    /// Pull embeddings until `on_probes` returns `Some` (early stop) or the
+    /// frame budget is exhausted. Returns probes plus the last early-stop value
+    /// when present.
+    fn pull_probes<T>(
         &self,
         op: &'static str,
         limits: StreamLimits,
         progress: &dyn Progress,
-        mut early_stop: impl FnMut(&[Option<Embedding>]) -> bool,
-    ) -> Result<Vec<Option<Embedding>>, AppError> {
+        mut on_probes: impl FnMut(&[Option<Embedding>]) -> Option<T>,
+    ) -> Result<(Vec<Option<Embedding>>, Option<T>), AppError> {
         tracing::info!(
             op,
             warmup_discard = limits.warmup_discard,
@@ -186,21 +145,21 @@ impl TrueIdApp {
         for i in 0..limits.max_frames {
             progress.report("frame", Some(i));
             let frame = session.next_frame()?;
-            let emb = self.pipeline.try_embed(&frame)?;
+            let emb = self.face_pipeline.try_embed(&frame)?;
             if emb.is_none() {
                 tracing::debug!(op, frame_index = i, "frame skipped");
             } else {
                 tracing::debug!(op, frame_index = i, "frame contributed embedding");
             }
             probes.push(emb);
-            if early_stop(&probes) {
+            if let Some(stop) = on_probes(&probes) {
                 tracing::info!(
                     op,
                     frames_tried = probes.len(),
                     elapsed_ms = t_stream.elapsed().as_millis(),
                     "stream early stop"
                 );
-                return Ok(probes);
+                return Ok((probes, Some(stop)));
             }
         }
 
@@ -210,7 +169,7 @@ impl TrueIdApp {
             elapsed_ms = t_stream.elapsed().as_millis(),
             "stream processed"
         );
-        Ok(probes)
+        Ok((probes, None))
     }
 
     fn template_from_capture(
@@ -219,7 +178,7 @@ impl TrueIdApp {
         limits: StreamLimits,
         progress: &dyn Progress,
     ) -> Result<Embedding, AppError> {
-        let probes = self.pull_probes(op, limits, progress, |_| false)?;
+        let (probes, _) = self.pull_probes::<()>(op, limits, progress, |_| None)?;
         let embeddings: Vec<Embedding> = probes.into_iter().flatten().collect();
         if embeddings.is_empty() {
             tracing::warn!(op, "no usable embeddings from any frame");
@@ -227,6 +186,11 @@ impl TrueIdApp {
         }
         let template =
             Embedding::try_average(&embeddings).ok_or(DomainError::EmbeddingAggregationFailed)?;
+        debug_assert_eq!(
+            template.dim(),
+            self.fingerprint.embedding_dim,
+            "embedder dim drifted from pipeline fingerprint"
+        );
         tracing::info!(
             op,
             from_frames = embeddings.len(),
@@ -260,11 +224,14 @@ impl TrueIdApp {
         );
 
         let t_stream = Instant::now();
-        let probes = self.pull_probes("verify", self.streaming.verify, progress, |probes| {
-            self.verification.verify_burst(&bundle, probes).accepted
-        })?;
+        let (probes, early) =
+            self.pull_probes("verify", self.streaming.verify, progress, |probes| {
+                let outcome = self.verification.verify_burst(&bundle, probes);
+                outcome.accepted.then_some(outcome)
+            })?;
 
-        let outcome = self.verification.verify_burst(&bundle, &probes);
+        let outcome: BurstVerificationOutcome =
+            early.unwrap_or_else(|| self.verification.verify_burst(&bundle, &probes));
         tracing::info!(
             accepted = outcome.accepted,
             quorum = outcome.quorum,
@@ -289,19 +256,12 @@ impl TrueIdApp {
         if self
             .template_store
             .load_all(user)?
-            .is_some_and(|b| b.has_any_enrollment())
+            .is_some_and(|b| !b.is_empty())
         {
             return Err(DomainError::AlreadyEnrolled.into());
         }
 
         let template = self.template_from_capture("enroll", self.streaming.enroll, progress)?;
-        if template.dim() != self.fingerprint.embedding_dim {
-            return Err(AppError::InvalidConfig(format!(
-                "embedder produced dim {} but pipeline fingerprint expects {}",
-                template.dim(),
-                self.fingerprint.embedding_dim
-            )));
-        }
         let mut bundle = TemplateBundle::with_pipeline(self.fingerprint.clone());
         bundle.templates.push(template);
         self.template_store.save_all(user, &bundle)?;

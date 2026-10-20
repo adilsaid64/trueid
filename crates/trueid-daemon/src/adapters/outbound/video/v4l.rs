@@ -115,10 +115,7 @@ impl Drop for V4lVideoSession {
 }
 
 fn modality_subdir(m: StreamModality) -> &'static str {
-    match m {
-        StreamModality::Rgb => "rgb",
-        StreamModality::Ir => "ir",
-    }
+    m.as_str()
 }
 
 fn save_frame_png(frame: &Frame, path: &Path) -> Result<(), io::Error> {

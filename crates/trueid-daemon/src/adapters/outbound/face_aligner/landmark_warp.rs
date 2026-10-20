@@ -65,19 +65,19 @@ fn maybe_dump_aligned_face(debug_root: Option<&Path>, aligned: &Frame) {
     }
 }
 
-pub struct CropFaceAligner {
+pub struct LandmarkWarpAligner {
     output_size: u32,
     margin: f32,
     debug_aligned_dir: Option<PathBuf>,
 }
 
-impl Default for CropFaceAligner {
+impl Default for LandmarkWarpAligner {
     fn default() -> Self {
         Self::new(DEFAULT_OUTPUT, DEFAULT_MARGIN, None)
     }
 }
 
-impl CropFaceAligner {
+impl LandmarkWarpAligner {
     pub fn new(output_size: u32, margin: f32, debug_aligned_dir: Option<PathBuf>) -> Self {
         Self {
             output_size: output_size.max(1),
@@ -92,7 +92,7 @@ impl CropFaceAligner {
     }
 }
 
-impl FaceAligner for CropFaceAligner {
+impl FaceAligner for LandmarkWarpAligner {
     fn align(&self, frame: &Frame, detection: &FaceDetection) -> Result<Frame, AlignError> {
         let t0 = Instant::now();
         let has_landmarks = detection.landmarks.is_some();

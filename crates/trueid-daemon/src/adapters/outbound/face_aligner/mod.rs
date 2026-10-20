@@ -1,7 +1,7 @@
 //! Outbound `FaceAligner`: landmark warp or bbox crop.
 
-mod crop_bbox;
+mod landmark_warp;
 mod passthrough;
 
-pub use crop_bbox::CropFaceAligner;
+pub use landmark_warp::LandmarkWarpAligner;
 pub use passthrough::PassthroughFaceAligner;

@@ -65,8 +65,13 @@ impl TemplateBundle {
         self.templates.is_empty()
     }
 
-    pub fn has_any_enrollment(&self) -> bool {
-        !self.is_empty()
+    /// Legacy on-disk templates written before pipeline fingerprints existed.
+    pub fn legacy(templates: Vec<Embedding>) -> Self {
+        Self {
+            schema_version: 0,
+            pipeline: None,
+            templates,
+        }
     }
 }
 

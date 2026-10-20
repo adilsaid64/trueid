@@ -8,7 +8,8 @@ pub mod application;
 pub mod domain;
 pub mod ports;
 
-pub use application::app::{StreamLimits, StreamingPolicy, TrueIdApp, TrueIdAppDeps};
+pub use application::app::{TrueIdApp, TrueIdAppDeps};
+pub use application::streaming::{StreamLimits, StreamingPolicy};
 pub use application::error::AppError;
 pub use application::progress::{NoopProgress, Progress};
 pub use application::verification_decision::{BurstVerificationOutcome, VerificationDecider};

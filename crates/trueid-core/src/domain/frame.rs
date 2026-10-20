@@ -6,6 +6,23 @@ pub enum StreamModality {
     Ir,
 }
 
+impl StreamModality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgb => "rgb",
+            Self::Ir => "ir",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "rgb" => Some(Self::Rgb),
+            "ir" => Some(Self::Ir),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
     Rgb8,

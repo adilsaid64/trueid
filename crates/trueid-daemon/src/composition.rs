@@ -10,7 +10,7 @@ use std::sync::Arc;
 use trueid_core::ports::{
     CaptureError, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator, VideoSource,
 };
-use trueid_core::{Embedding, PipelineFingerprint, StreamModality, TrueIdApp, TrueIdAppDeps};
+use trueid_core::{Embedding, StreamModality, TrueIdApp, TrueIdAppDeps};
 
 use crate::adapters::outbound;
 use crate::config::Config;
@@ -99,7 +99,7 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
     let aligner: Arc<dyn FaceAligner> = if cfg.development.passthrough_aligner {
         Arc::new(outbound::PassthroughFaceAligner)
     } else {
-        Arc::new(outbound::CropFaceAligner::with_debug_dir(debug_aligned))
+        Arc::new(outbound::LandmarkWarpAligner::with_debug_dir(debug_aligned))
     };
 
     let pose_estimator: Arc<dyn FacePoseEstimator> =
@@ -109,16 +109,11 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
             Arc::new(outbound::GeometricLandmarkPoseEstimator::default())
         };
 
-    let pipeline = PipelineFingerprint::new(
-        face_embedder.embedder_id(),
-        modality,
-        face_embedder.embedding_dim(),
-    );
     tracing::info!(
-        embedder = %pipeline.embedder_id,
+        embedder = %face_embedder.embedder_id(),
         ?modality,
-        embedding_dim = pipeline.embedding_dim,
-        "pipeline fingerprint"
+        embedding_dim = face_embedder.embedding_dim(),
+        "pipeline fingerprint inputs"
     );
 
     let health = Arc::new(outbound::ProbeHealth::new(Arc::clone(&video)));
@@ -134,7 +129,6 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
         template_store,
         matcher,
         streaming,
-        pipeline,
     })))
 }
 
