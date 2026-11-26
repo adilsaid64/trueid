@@ -7,7 +7,7 @@ use crate::ports::{
     PoseError,
 };
 
-use super::error::AppError;
+use super::error::FaceError;
 
 pub(crate) struct FacePipeline {
     detector: Arc<dyn FaceDetector>,
@@ -34,7 +34,7 @@ impl FacePipeline {
         }
     }
 
-    fn try_align(&self, frame: &Frame) -> Result<Option<Frame>, AppError> {
+    fn try_align(&self, frame: &Frame) -> Result<Option<Frame>, FaceError> {
         let t0 = Instant::now();
 
         let Some(det) = self.detector.detect_primary(frame)? else {
@@ -73,7 +73,7 @@ impl FacePipeline {
         Ok(Some(aligned))
     }
 
-    pub(crate) fn try_embed(&self, frame: &Frame) -> Result<Option<Embedding>, AppError> {
+    pub(crate) fn try_embed(&self, frame: &Frame) -> Result<Option<Embedding>, FaceError> {
         let t0 = Instant::now();
         let Some(aligned) = self.try_align(frame)? else {
             return Ok(None);

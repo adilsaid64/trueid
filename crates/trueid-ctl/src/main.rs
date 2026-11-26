@@ -28,17 +28,26 @@ enum Commands {
         /// Linux uid whose template to check (default: your uid, same as `id -u`)
         #[arg(long)]
         uid: Option<u32>,
+        /// Authentication method (default: the daemon's configured default)
+        #[arg(long)]
+        method: Option<String>,
     },
     Enroll {
         /// Linux uid to enroll (default: your uid, same as `id -u`)
         #[arg(long)]
         uid: Option<u32>,
+        /// Authentication method (default: the daemon's configured default)
+        #[arg(long)]
+        method: Option<String>,
     },
-    /// Append a new face template from a capture (does not remove existing templates).
+    /// Append a sample for a method the user is already enrolled in.
     AddTemplate {
         /// Linux uid (default: your uid, same as `id -u`)
         #[arg(long)]
         uid: Option<u32>,
+        /// Authentication method (default: the daemon's configured default)
+        #[arg(long)]
+        method: Option<String>,
     },
     GetModels,
 }
@@ -90,9 +99,9 @@ fn main() {
             }
             _ => unexpected("ping"),
         },
-        Some(Commands::Verify { uid }) => {
+        Some(Commands::Verify { uid, method }) => {
             let uid = uid_or_current(uid);
-            match rpc(Request::Verify { uid }).response {
+            match rpc(Request::Verify { uid, method }).response {
                 Response::VerifyResult { accepted: true } => {
                     println!("verify accepted (uid {uid})");
                 }
@@ -103,16 +112,16 @@ fn main() {
                 _ => unexpected("verify"),
             }
         }
-        Some(Commands::Enroll { uid }) => {
+        Some(Commands::Enroll { uid, method }) => {
             let uid = uid_or_current(uid);
-            match rpc(Request::Enroll { uid }).response {
+            match rpc(Request::Enroll { uid, method }).response {
                 Response::EnrollOk => println!("enrolled (uid {uid})"),
                 _ => unexpected("enroll"),
             }
         }
-        Some(Commands::AddTemplate { uid }) => {
+        Some(Commands::AddTemplate { uid, method }) => {
             let uid = uid_or_current(uid);
-            match rpc(Request::AddTemplate { uid }).response {
+            match rpc(Request::AddTemplate { uid, method }).response {
                 Response::AddTemplateOk => println!("added template (uid {uid})"),
                 _ => unexpected("add-template"),
             }

@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::domain::{TemplateBundle, UserId};
+use crate::domain::{EnrollmentRecord, MethodId, UserId};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -9,7 +9,11 @@ pub enum StoreError {
 }
 
 pub trait TemplateStore: Send + Sync {
-    fn load_all(&self, user: &UserId) -> Result<Option<TemplateBundle>, StoreError>;
+    fn load(
+        &self,
+        user: &UserId,
+        method: &MethodId,
+    ) -> Result<Option<EnrollmentRecord>, StoreError>;
 
-    fn save_all(&self, user: &UserId, bundle: &TemplateBundle) -> Result<(), StoreError>;
+    fn save(&self, user: &UserId, record: &EnrollmentRecord) -> Result<(), StoreError>;
 }

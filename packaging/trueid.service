@@ -10,6 +10,11 @@ ExecStart=/usr/bin/trueid-daemon
 Restart=on-failure
 RestartSec=2
 
+# Unprivileged runtime user (must be in `video` for /dev/video*).
+User=trueid
+Group=trueid
+SupplementaryGroups=video
+
 # Runtime socket + instance lock live here (/run/trueid).
 RuntimeDirectory=trueid
 RuntimeDirectoryMode=0750
@@ -19,7 +24,7 @@ ConfigurationDirectory=trueid
 # Prefer the packaged config; override with Environment=TRUEID_CONFIG=…
 Environment=TRUEID_CONFIG=/etc/trueid/config.yaml
 
-# Hardening (daemon still needs camera + model/template paths).
+# Hardening (daemon needs camera + model/template paths).
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -40,8 +45,8 @@ DevicePolicy=closed
 CapabilityBoundingSet=
 AmbientCapabilities=
 
-# Runs as root so it can open /dev/video* and serve PAM. Socket mode 0660
-# plus SO_PEERCRED still restrict who may enroll/verify which uid.
+# Socket mode 0660 + SO_PEERCRED restrict who may enroll/verify which uid.
+# PAM (root) can always connect; interactive ctl users need group `trueid` or sudo.
 
 [Install]
 WantedBy=multi-user.target

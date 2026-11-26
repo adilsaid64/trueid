@@ -69,13 +69,35 @@ fn map_daemon_error(code: ErrorCode) -> c_int {
     }
 }
 
-fn authenticate_username(username: &CStr) -> c_int {
+/// Read `method=<id>` from the PAM module arguments. Absent means the daemon default.
+fn method_arg(argc: c_int, argv: *const *const c_char) -> Option<String> {
+    if argv.is_null() || argc <= 0 {
+        return None;
+    }
+    for i in 0..argc {
+        let ptr = unsafe { *argv.offset(i as isize) };
+        if ptr.is_null() {
+            continue;
+        }
+        let Ok(arg) = unsafe { CStr::from_ptr(ptr) }.to_str() else {
+            continue;
+        };
+        if let Some(method) = arg.strip_prefix("method=")
+            && !method.is_empty()
+        {
+            return Some(method.to_string());
+        }
+    }
+    None
+}
+
+fn authenticate_username(username: &CStr, method: Option<String>) -> c_int {
     let uid = match lookup_uid(username) {
         Ok(uid) => uid,
         Err(code) => return code,
     };
 
-    match send_request(Request::Verify { uid }) {
+    match send_request(Request::Verify { uid, method }) {
         Ok(outcome) => match outcome.response {
             Response::VerifyResult { accepted: true } => PAM_SUCCESS,
             Response::VerifyResult { accepted: false } => PAM_AUTH_ERR,
@@ -94,8 +116,8 @@ fn authenticate_username(username: &CStr) -> c_int {
 pub unsafe extern "C" fn pam_sm_authenticate(
     pamh: *mut pam_handle_t,
     _flags: c_int,
-    _argc: c_int,
-    _argv: *const *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
 ) -> c_int {
     let mut user_ptr: *const c_char = ptr::null();
     let status = unsafe { pam_get_user(pamh, &mut user_ptr, ptr::null()) };
@@ -114,7 +136,28 @@ pub unsafe extern "C" fn pam_sm_authenticate(
         return PAM_USER_UNKNOWN;
     }
 
-    authenticate_username(username)
+    authenticate_username(username, method_arg(argc, argv))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn reads_method_argument() {
+        let arg = CString::new("method=face-ir").unwrap();
+        let ptrs = [arg.as_ptr()];
+        assert_eq!(method_arg(1, ptrs.as_ptr()).as_deref(), Some("face-ir"));
+    }
+
+    #[test]
+    fn missing_method_argument_uses_daemon_default() {
+        assert!(method_arg(0, ptr::null()).is_none());
+        let other = CString::new("debug").unwrap();
+        let ptrs = [other.as_ptr()];
+        assert!(method_arg(1, ptrs.as_ptr()).is_none());
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -1,11 +1,4 @@
-/// Sink for capture-stage updates. Driving adapters may stream these over IPC.
-pub trait Progress: Send + Sync {
-    fn report(&self, stage: &'static str, frame: Option<u32>);
-}
+//! Re-export of the progress callback. The trait lives with the other ports so
+//! authenticators can report stages without an application dependency cycle.
 
-/// Discard progress (tests, callers that only want the final result).
-pub struct NoopProgress;
-
-impl Progress for NoopProgress {
-    fn report(&self, _stage: &'static str, _frame: Option<u32>) {}
-}
+pub use crate::ports::progress::{NoopProgress, Progress};

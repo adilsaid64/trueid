@@ -1,4 +1,8 @@
-//! JSON template store with process-local mutex + OS flock for multi-instance safety.
+//! JSON enrollment store with process-local mutex + OS flock for multi-instance safety.
+//!
+//! New records live at `{root}/{uid}/{method}.json` (schema 2). A legacy
+//! `{root}/{uid}.json` face bundle is still readable as the `face` method and
+//! is never written back.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,8 +13,20 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use trueid_core::ports::{StoreError, TemplateStore};
 use trueid_core::{
-    Embedding, PipelineFingerprint, StreamModality, TEMPLATE_SCHEMA_VERSION, TemplateBundle, UserId,
+    ENROLLMENT_SCHEMA_VERSION, Embedding, EnrollmentRecord, MethodId, PipelineFingerprint,
+    StreamModality, TemplateBundle, UserId, enrollment_from_legacy_bundle,
 };
+
+#[derive(Serialize, Deserialize)]
+struct EnrollmentFile {
+    #[serde(default)]
+    schema_version: u32,
+    method: String,
+    #[serde(default)]
+    pipeline_id: Option<String>,
+    #[serde(default)]
+    payload: Vec<u8>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct PipelineFile {
@@ -19,11 +35,12 @@ struct PipelineFile {
     embedding_dim: usize,
 }
 
+/// Shape of `{uid}.json` files written before named methods.
 #[derive(Serialize, Deserialize)]
-struct TemplateFile {
-    #[serde(default = "default_schema_version")]
+struct LegacyTemplateFile {
+    #[serde(default)]
     schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pipeline: Option<PipelineFile>,
     #[serde(default)]
     templates: Vec<Vec<f32>>,
@@ -35,11 +52,7 @@ struct TemplateFile {
     ir: Vec<Vec<f32>>,
 }
 
-fn default_schema_version() -> u32 {
-    0
-}
-
-impl TemplateFile {
+impl LegacyTemplateFile {
     fn into_bundle(self) -> Result<TemplateBundle, StoreError> {
         let raw = if !self.templates.is_empty() {
             self.templates
@@ -61,20 +74,6 @@ impl TemplateFile {
             pipeline,
             templates: raw.into_iter().map(Embedding::new).collect(),
         })
-    }
-
-    fn from_bundle(bundle: &TemplateBundle) -> Self {
-        Self {
-            schema_version: TEMPLATE_SCHEMA_VERSION,
-            pipeline: bundle.pipeline.as_ref().map(|p| PipelineFile {
-                embedder_id: p.embedder_id.clone(),
-                modality: p.modality.as_str().to_string(),
-                embedding_dim: p.embedding_dim,
-            }),
-            templates: bundle.templates.iter().map(|e| e.to_vec()).collect(),
-            rgb: Vec::new(),
-            ir: Vec::new(),
-        }
     }
 }
 
@@ -116,8 +115,14 @@ impl FileTemplateStore {
         })
     }
 
-    fn path_for(&self, user: &UserId) -> PathBuf {
+    fn legacy_path(&self, user: &UserId) -> PathBuf {
         self.root.join(format!("{}.json", user.0))
+    }
+
+    fn record_path(&self, user: &UserId, method: &MethodId) -> PathBuf {
+        self.root
+            .join(user.0.to_string())
+            .join(format!("{method}.json"))
     }
 
     fn acquire(&self) -> Result<(std::sync::MutexGuard<'_, ()>, FsLockGuard<'_>), StoreError> {
@@ -139,9 +144,59 @@ impl FileTemplateStore {
             },
         ))
     }
+
+    fn read_v2(
+        &self,
+        path: &Path,
+        method: &MethodId,
+    ) -> Result<Option<EnrollmentRecord>, StoreError> {
+        let raw = fs::read_to_string(path).map_err(|e| StoreError::Failed(e.to_string()))?;
+        let parsed: EnrollmentFile =
+            serde_json::from_str(&raw).map_err(|e| StoreError::Failed(e.to_string()))?;
+        if parsed.schema_version != ENROLLMENT_SCHEMA_VERSION {
+            return Err(StoreError::Failed(format!(
+                "unsupported enrollment schema {} in {}",
+                parsed.schema_version,
+                path.display()
+            )));
+        }
+        if parsed.method != method.as_str() {
+            return Err(StoreError::Failed(format!(
+                "enrollment method `{}` does not match path `{}`",
+                parsed.method,
+                method.as_str()
+            )));
+        }
+        if parsed.payload.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(EnrollmentRecord {
+            method_id: method.clone(),
+            pipeline_id: parsed.pipeline_id,
+            payload: parsed.payload,
+        }))
+    }
+
+    fn read_legacy(
+        &self,
+        path: &Path,
+        method: &MethodId,
+    ) -> Result<Option<EnrollmentRecord>, StoreError> {
+        let raw = fs::read_to_string(path).map_err(|e| StoreError::Failed(e.to_string()))?;
+        let parsed: LegacyTemplateFile =
+            serde_json::from_str(&raw).map_err(|e| StoreError::Failed(e.to_string()))?;
+        let bundle = parsed.into_bundle()?;
+        if bundle.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(enrollment_from_legacy_bundle(method.clone(), &bundle)))
+    }
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| StoreError::Failed(e.to_string()))?;
+    }
     let tmp = path.with_extension("tmp");
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -161,26 +216,34 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
 }
 
 impl TemplateStore for FileTemplateStore {
-    fn load_all(&self, user: &UserId) -> Result<Option<TemplateBundle>, StoreError> {
+    fn load(
+        &self,
+        user: &UserId,
+        method: &MethodId,
+    ) -> Result<Option<EnrollmentRecord>, StoreError> {
         let _guards = self.acquire()?;
-        let path = self.path_for(user);
-        if !path.is_file() {
-            return Ok(None);
+        let path = self.record_path(user, method);
+        if path.is_file() {
+            return self.read_v2(&path, method);
         }
-        let raw = fs::read_to_string(&path).map_err(|e| StoreError::Failed(e.to_string()))?;
-        let parsed: TemplateFile =
-            serde_json::from_str(&raw).map_err(|e| StoreError::Failed(e.to_string()))?;
-        let bundle = parsed.into_bundle()?;
-        if bundle.is_empty() {
-            return Ok(None);
+        if method == &MethodId::face() {
+            let legacy = self.legacy_path(user);
+            if legacy.is_file() {
+                return self.read_legacy(&legacy, method);
+            }
         }
-        Ok(Some(bundle))
+        Ok(None)
     }
 
-    fn save_all(&self, user: &UserId, bundle: &TemplateBundle) -> Result<(), StoreError> {
+    fn save(&self, user: &UserId, record: &EnrollmentRecord) -> Result<(), StoreError> {
         let _guards = self.acquire()?;
-        let path = self.path_for(user);
-        let body = TemplateFile::from_bundle(bundle);
+        let path = self.record_path(user, &record.method_id);
+        let body = EnrollmentFile {
+            schema_version: ENROLLMENT_SCHEMA_VERSION,
+            method: record.method_id.as_str().to_string(),
+            pipeline_id: record.pipeline_id.clone(),
+            payload: record.payload.clone(),
+        };
         let json =
             serde_json::to_vec_pretty(&body).map_err(|e| StoreError::Failed(e.to_string()))?;
         write_atomic(&path, &json)
@@ -192,53 +255,74 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("trueid-{label}-{nanos}"))
+    }
+
     #[test]
-    fn roundtrip_save_load_with_pipeline() {
-        let uid = UserId(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos(),
-        );
-        let dir = std::env::temp_dir().join(format!("trueid-test-{}", uid.0));
+    fn roundtrip_save_load_writes_schema_v2_per_method() {
+        let uid = UserId(91);
+        let dir = temp_dir("v2");
         let _ = fs::remove_dir_all(&dir);
         let store = FileTemplateStore::open(&dir).unwrap();
-        let emb = Embedding::new(vec![0.25, 0.5, 0.75]);
-        let bundle = TemplateBundle {
-            schema_version: TEMPLATE_SCHEMA_VERSION,
-            pipeline: Some(PipelineFingerprint::new(
-                "onnx:face_embedding.onnx",
-                StreamModality::Rgb,
-                3,
-            )),
-            templates: vec![emb.clone()],
+        let method = MethodId::new("face-rgb").unwrap();
+        let record = EnrollmentRecord {
+            method_id: method.clone(),
+            pipeline_id: Some("onnx:face\u{1e}rgb\u{1e}3".into()),
+            payload: vec![1, 2, 3, 4],
         };
-        store.save_all(&uid, &bundle).unwrap();
-        assert_eq!(store.load_all(&uid).unwrap(), Some(bundle));
-        let raw = fs::read_to_string(dir.join(format!("{}.json", uid.0))).unwrap();
-        assert!(raw.contains("embedder_id"));
-        assert!(raw.contains("schema_version"));
+        store.save(&uid, &record).unwrap();
+        assert_eq!(store.load(&uid, &method).unwrap(), Some(record));
+        let path = dir.join("91").join("face-rgb.json");
+        assert!(path.is_file());
+        assert!(!dir.join("91.json").exists());
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"schema_version\": 2"));
+        assert!(!raw.contains("\"rgb\""));
+        assert!(!raw.contains("\"ir\""));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn loads_legacy_without_pipeline() {
+    fn loads_legacy_uid_file_as_face_method() {
         let uid = UserId(44);
-        let dir = std::env::temp_dir().join("trueid-legacy-pipeline-test");
+        let dir = temp_dir("legacy");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("44.json"), r#"{"templates":[[1.0,0.0]]}"#).unwrap();
+        fs::write(
+            dir.join("44.json"),
+            r#"{"templates":[[1.0,0.0]],"pipeline":{"embedder_id":"onnx:a","modality":"rgb","embedding_dim":2}}"#,
+        )
+        .unwrap();
         let store = FileTemplateStore::open(&dir).unwrap();
-        let loaded = store.load_all(&uid).unwrap().unwrap();
-        assert!(loaded.pipeline.is_none());
-        assert_eq!(loaded.templates[0].as_slice(), &[1.0, 0.0]);
+        let loaded = store.load(&uid, &MethodId::face()).unwrap().unwrap();
+        let expected = enrollment_from_legacy_bundle(
+            MethodId::face(),
+            &TemplateBundle {
+                schema_version: 0,
+                pipeline: Some(PipelineFingerprint::new("onnx:a", StreamModality::Rgb, 2)),
+                templates: vec![Embedding::new(vec![1.0, 0.0])],
+            },
+        );
+        assert_eq!(loaded.pipeline_id, expected.pipeline_id);
+        assert_eq!(loaded.payload, expected.payload);
+        assert!(
+            store
+                .load(&uid, &MethodId::new("voice").unwrap())
+                .unwrap()
+                .is_none()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn loads_legacy_rgb_ir_fields() {
+    fn loads_legacy_without_pipeline_and_merged_rgb_ir() {
         let uid = UserId(45);
-        let dir = std::env::temp_dir().join("trueid-legacy-rgb-ir-test");
+        let dir = temp_dir("legacy-rgb-ir");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -247,29 +331,41 @@ mod tests {
         )
         .unwrap();
         let store = FileTemplateStore::open(&dir).unwrap();
-        let loaded = store.load_all(&uid).unwrap().unwrap();
-        assert_eq!(loaded.templates.len(), 2);
-        assert!(loaded.pipeline.is_none());
+        let loaded = store.load(&uid, &MethodId::face()).unwrap().unwrap();
+        assert!(loaded.pipeline_id.is_none());
+        let expected = enrollment_from_legacy_bundle(
+            MethodId::face(),
+            &TemplateBundle::legacy(vec![
+                Embedding::new(vec![1.0, 0.0]),
+                Embedding::new(vec![0.0, 1.0]),
+            ]),
+        );
+        assert_eq!(loaded.payload, expected.payload);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn save_omits_legacy_rgb_ir_keys() {
+    fn v2_record_wins_over_legacy_file() {
         let uid = UserId(46);
-        let dir = std::env::temp_dir().join("trueid-no-legacy-keys-test");
+        let dir = temp_dir("prefer-v2");
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("46.json"), r#"{"templates":[[9.0]]}"#).unwrap();
         let store = FileTemplateStore::open(&dir).unwrap();
-        let mut bundle = TemplateBundle::with_pipeline(PipelineFingerprint::new(
-            "mock:const",
-            StreamModality::Rgb,
-            1,
-        ));
-        bundle.templates.push(Embedding::new(vec![1.0]));
-        store.save_all(&uid, &bundle).unwrap();
-        let raw = fs::read_to_string(dir.join("46.json")).unwrap();
-        assert!(!raw.contains("\"rgb\":"));
-        assert!(!raw.contains("\"ir\":"));
-        assert!(raw.contains("\"modality\": \"rgb\""));
+        let record = EnrollmentRecord {
+            method_id: MethodId::face(),
+            pipeline_id: Some("live".into()),
+            payload: vec![7],
+        };
+        store.save(&uid, &record).unwrap();
+        assert_eq!(
+            store
+                .load(&uid, &MethodId::face())
+                .unwrap()
+                .unwrap()
+                .payload,
+            vec![7]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

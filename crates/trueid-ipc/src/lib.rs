@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 3;
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
 /// Client read timeout waiting for the daemon reply. Enroll/verify/add-template can take tens
 /// of seconds (camera + ML); a short timeout surfaces as `Resource temporarily unavailable` (EAGAIN)
@@ -33,13 +33,20 @@ pub enum Request {
     Ping,
     Verify {
         uid: u32,
+        /// Absent means the daemon's configured default method.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
     },
     Enroll {
         uid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
     },
-    /// Append a new face template from a capture (user must already be enrolled).
+    /// Append a sample for a method the user is already enrolled in.
     AddTemplate {
         uid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
     },
 }
 
@@ -56,9 +63,9 @@ impl Request {
     pub fn target_uid(&self) -> Option<u32> {
         match self {
             Request::Ping => None,
-            Request::Verify { uid } | Request::Enroll { uid } | Request::AddTemplate { uid } => {
-                Some(*uid)
-            }
+            Request::Verify { uid, .. }
+            | Request::Enroll { uid, .. }
+            | Request::AddTemplate { uid, .. } => Some(*uid),
         }
     }
 }
@@ -86,6 +93,7 @@ pub enum ErrorCode {
     Unauthorized,
     InvalidRequest,
     InvalidConfig,
+    UnknownMethod,
     Internal,
 }
 
@@ -111,6 +119,7 @@ impl ErrorCode {
             Self::Unauthorized => "unauthorized",
             Self::InvalidRequest => "invalid_request",
             Self::InvalidConfig => "invalid_config",
+            Self::UnknownMethod => "unknown_method",
             Self::Internal => "internal",
         }
     }
@@ -135,6 +144,7 @@ impl ErrorCode {
             "embed" | "embed_aggregate" => Self::Embed,
             "store" => Self::Store,
             "invalid_config" => Self::InvalidConfig,
+            "unknown_method" => Self::UnknownMethod,
             _ => Self::Internal,
         }
     }
@@ -228,9 +238,30 @@ mod tests {
     #[test]
     fn request_op_name() {
         assert_eq!(Request::Ping.op_name(), "ping");
-        assert_eq!(Request::Verify { uid: 1 }.op_name(), "verify");
-        assert_eq!(Request::Enroll { uid: 1 }.op_name(), "enroll");
-        assert_eq!(Request::AddTemplate { uid: 1 }.op_name(), "add_template");
+        assert_eq!(
+            Request::Verify {
+                uid: 1,
+                method: None
+            }
+            .op_name(),
+            "verify"
+        );
+        assert_eq!(
+            Request::Enroll {
+                uid: 1,
+                method: None
+            }
+            .op_name(),
+            "enroll"
+        );
+        assert_eq!(
+            Request::AddTemplate {
+                uid: 1,
+                method: None
+            }
+            .op_name(),
+            "add_template"
+        );
     }
 
     #[test]
@@ -287,6 +318,35 @@ mod tests {
             ErrorCode::LegacyTemplates
         );
         assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::Internal);
+        assert_eq!(
+            ErrorCode::from_app_code("unknown_method"),
+            ErrorCode::UnknownMethod
+        );
+    }
+
+    #[test]
+    fn verify_without_method_uses_daemon_default() {
+        let back: Request = serde_json::from_str(r#"{"op":"verify","uid":7}"#).unwrap();
+        assert_eq!(
+            back,
+            Request::Verify {
+                uid: 7,
+                method: None
+            }
+        );
+        let json = serde_json::to_string(&back).unwrap();
+        assert_eq!(json, r#"{"op":"verify","uid":7}"#);
+    }
+
+    #[test]
+    fn verify_with_method_roundtrip() {
+        let request = Request::Verify {
+            uid: 7,
+            method: Some("face-ir".into()),
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        let back: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, request);
     }
 
     #[test]
@@ -310,6 +370,7 @@ mod tests {
             "embed_aggregate",
             "store",
             "invalid_config",
+            "unknown_method",
         ] {
             assert_ne!(
                 ErrorCode::from_app_code(code),

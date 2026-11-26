@@ -1,305 +1,190 @@
-//! Application service: enroll / verify / add-template over a video stream.
+//! Application service: choose a method, then enroll or verify.
 //!
-//! This is the inbound port. Driving adapters call these methods; they do not
-//! reach outbound adapters directly.
+//! Driving adapters call these methods. They do not reach a camera, a model,
+//! or a method payload.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::domain::error::DomainError;
-use crate::domain::{Embedding, PipelineFingerprint, TemplateBundle, UserId};
-use crate::ports::{
-    EmbeddingMatcher, FaceAligner, FaceDetector, FaceEmbedder, FacePoseEstimator, Health,
-    HealthStatus, LivenessChecker, TemplateStore, VideoSession, VideoSource,
-};
+use crate::domain::{EnrollmentRecord, MethodId, UserId};
+use crate::ports::{BiometricAuthenticator, CaptureIntent, HealthStatus, TemplateStore};
 
 use super::error::AppError;
-use super::pipeline::FacePipeline;
 use super::progress::{NoopProgress, Progress};
-use super::streaming::{StreamLimits, StreamingPolicy};
-use super::verification_decision::{
-    BurstVerificationOutcome, VerificationDecider, template_quorum_required,
-};
 
 pub struct TrueIdAppDeps {
-    pub health: Arc<dyn Health>,
-    pub video: Arc<dyn VideoSource>,
-    pub detector: Arc<dyn FaceDetector>,
-    pub aligner: Arc<dyn FaceAligner>,
-    pub pose_estimator: Arc<dyn FacePoseEstimator>,
-    pub liveness: Arc<dyn LivenessChecker>,
-    pub face_embedder: Arc<dyn FaceEmbedder>,
+    pub methods: Vec<Arc<dyn BiometricAuthenticator>>,
+    pub default_method: MethodId,
     pub template_store: Arc<dyn TemplateStore>,
-    pub matcher: Arc<dyn EmbeddingMatcher>,
-    pub streaming: StreamingPolicy,
 }
 
 pub struct TrueIdApp {
-    health: Arc<dyn Health>,
-    video: Arc<dyn VideoSource>,
-    face_pipeline: FacePipeline,
+    methods: HashMap<MethodId, Arc<dyn BiometricAuthenticator>>,
+    default_method: MethodId,
     template_store: Arc<dyn TemplateStore>,
-    verification: VerificationDecider,
-    streaming: StreamingPolicy,
-    fingerprint: PipelineFingerprint,
 }
 
 impl TrueIdApp {
-    pub fn new(deps: TrueIdAppDeps) -> Self {
-        let fingerprint = PipelineFingerprint::new(
-            deps.face_embedder.embedder_id(),
-            deps.video.modality(),
-            deps.face_embedder.embedding_dim(),
-        );
-        Self {
-            health: deps.health,
-            video: deps.video,
-            face_pipeline: FacePipeline::new(
-                deps.detector,
-                deps.aligner,
-                deps.pose_estimator,
-                deps.liveness,
-                deps.face_embedder,
-            ),
-            template_store: deps.template_store,
-            verification: VerificationDecider::new(deps.matcher.clone()),
-            streaming: deps.streaming,
-            fingerprint,
+    pub fn new(deps: TrueIdAppDeps) -> Result<Self, AppError> {
+        if deps.methods.is_empty() {
+            return Err(AppError::InvalidConfig(
+                "no authentication methods configured".into(),
+            ));
         }
+        let mut methods = HashMap::with_capacity(deps.methods.len());
+        for method in deps.methods {
+            let id = method.id().clone();
+            if methods.insert(id.clone(), method).is_some() {
+                return Err(AppError::InvalidConfig(format!(
+                    "duplicate authentication method `{id}`"
+                )));
+            }
+        }
+        if !methods.contains_key(&deps.default_method) {
+            return Err(AppError::InvalidConfig(format!(
+                "default method `{}` is not configured",
+                deps.default_method
+            )));
+        }
+        Ok(Self {
+            methods,
+            default_method: deps.default_method,
+            template_store: deps.template_store,
+        })
     }
 
-    pub fn pipeline_fingerprint(&self) -> &PipelineFingerprint {
-        &self.fingerprint
+    fn resolve(
+        &self,
+        method: Option<&MethodId>,
+    ) -> Result<Arc<dyn BiometricAuthenticator>, AppError> {
+        let id = method.unwrap_or(&self.default_method);
+        self.methods
+            .get(id)
+            .cloned()
+            .ok_or_else(|| DomainError::UnknownMethod(id.to_string()).into())
     }
 
-    fn require_healthy(&self) -> Result<(), AppError> {
-        match self.health.status() {
+    fn require_healthy(&self, method: &dyn BiometricAuthenticator) -> Result<(), AppError> {
+        match method.health() {
             HealthStatus::Healthy => Ok(()),
             HealthStatus::Degraded { reason } => Err(AppError::Unhealthy(reason)),
         }
     }
 
-    fn ensure_pipeline_compatible(&self, bundle: &TemplateBundle) -> Result<(), AppError> {
-        match &bundle.pipeline {
+    fn ensure_compatible(
+        &self,
+        method: &dyn BiometricAuthenticator,
+        record: &EnrollmentRecord,
+    ) -> Result<(), AppError> {
+        match &record.pipeline_id {
             None => Err(DomainError::LegacyTemplatesRequireReenroll.into()),
-            Some(stored) if stored.compatible_with(&self.fingerprint) => Ok(()),
+            Some(stored) if stored == method.pipeline_id() => Ok(()),
             Some(stored) => Err(DomainError::PipelineMismatch(format!(
-                "stored embedder={} modality={:?} dim={}; live embedder={} modality={:?} dim={}",
-                stored.embedder_id,
-                stored.modality,
-                stored.embedding_dim,
-                self.fingerprint.embedder_id,
-                self.fingerprint.modality,
-                self.fingerprint.embedding_dim,
+                "stored pipeline={stored}; live pipeline={}",
+                method.pipeline_id()
             ))
             .into()),
         }
     }
 
-    fn load_enrolled(&self, user: &UserId) -> Result<TemplateBundle, AppError> {
-        let bundle = self
+    fn load_enrolled(
+        &self,
+        user: &UserId,
+        method: &dyn BiometricAuthenticator,
+    ) -> Result<EnrollmentRecord, AppError> {
+        let record = self
             .template_store
-            .load_all(user)?
-            .filter(|b| !b.is_empty())
+            .load(user, method.id())?
             .ok_or(DomainError::NoEnrolledTemplate)?;
-        self.ensure_pipeline_compatible(&bundle)?;
-        Ok(bundle)
+        self.ensure_compatible(method, &record)?;
+        Ok(record)
     }
 
-    fn open_capture(
+    fn store_capture(
         &self,
-        limits: StreamLimits,
-        progress: &dyn Progress,
-    ) -> Result<(Box<dyn VideoSession>, StreamLimits), AppError> {
-        let limits = limits.validate()?;
-        progress.report("open_session", None);
-        let mut session = self.video.open_session()?;
-        progress.report("warmup", None);
-        for i in 0..limits.warmup_discard {
-            session.next_frame()?;
-            tracing::trace!(frame = i, "warmup discard");
-        }
-        Ok((session, limits))
-    }
-
-    /// Pull embeddings until `on_probes` returns `Some` (early stop) or the
-    /// frame budget is exhausted. Returns probes plus the last early-stop value
-    /// when present.
-    fn pull_probes<T>(
-        &self,
-        op: &'static str,
-        limits: StreamLimits,
-        progress: &dyn Progress,
-        mut on_probes: impl FnMut(&[Option<Embedding>]) -> Option<T>,
-    ) -> Result<(Vec<Option<Embedding>>, Option<T>), AppError> {
-        tracing::info!(
-            op,
-            warmup_discard = limits.warmup_discard,
-            max_frames = limits.max_frames,
-            "stream limits"
-        );
-
-        let t_stream = Instant::now();
-        let (mut session, limits) = self.open_capture(limits, progress)?;
-        let mut probes = Vec::with_capacity(limits.max_frames as usize);
-        for i in 0..limits.max_frames {
-            progress.report("frame", Some(i));
-            let frame = session.next_frame()?;
-            let emb = self.face_pipeline.try_embed(&frame)?;
-            if emb.is_none() {
-                tracing::debug!(op, frame_index = i, "frame skipped");
-            } else {
-                tracing::debug!(op, frame_index = i, "frame contributed embedding");
-            }
-            probes.push(emb);
-            if let Some(stop) = on_probes(&probes) {
-                tracing::info!(
-                    op,
-                    frames_tried = probes.len(),
-                    elapsed_ms = t_stream.elapsed().as_millis(),
-                    "stream early stop"
-                );
-                return Ok((probes, Some(stop)));
-            }
-        }
-
-        tracing::info!(
-            op,
-            collected = probes.iter().flatten().count(),
-            elapsed_ms = t_stream.elapsed().as_millis(),
-            "stream processed"
-        );
-        Ok((probes, None))
-    }
-
-    fn template_from_capture(
-        &self,
-        op: &'static str,
-        limits: StreamLimits,
-        progress: &dyn Progress,
-    ) -> Result<Embedding, AppError> {
-        let (probes, _) = self.pull_probes::<()>(op, limits, progress, |_| None)?;
-        let embeddings: Vec<Embedding> = probes.into_iter().flatten().collect();
-        if embeddings.is_empty() {
-            tracing::warn!(op, "no usable embeddings from any frame");
-            return Err(DomainError::NoUsableFaceInCapture.into());
-        }
-        let template =
-            Embedding::try_average(&embeddings).ok_or(DomainError::EmbeddingAggregationFailed)?;
-        debug_assert_eq!(
-            template.dim(),
-            self.fingerprint.embedding_dim,
-            "embedder dim drifted from pipeline fingerprint"
-        );
-        tracing::info!(
-            op,
-            from_frames = embeddings.len(),
-            template_dim = template.dim(),
-            "template averaged"
-        );
-        Ok(template)
+        user: &UserId,
+        method: &dyn BiometricAuthenticator,
+        captured: EnrollmentRecord,
+    ) -> Result<(), AppError> {
+        let record = EnrollmentRecord {
+            method_id: method.id().clone(),
+            pipeline_id: Some(method.pipeline_id().to_string()),
+            payload: captured.payload,
+        };
+        self.template_store.save(user, &record)?;
+        Ok(())
     }
 
     pub fn ping(&self) -> Result<(), AppError> {
-        self.require_healthy()
+        let method = self.resolve(None)?;
+        self.require_healthy(method.as_ref())
     }
 
     pub fn verify(&self, user: &UserId) -> Result<bool, AppError> {
-        self.verify_with(user, &NoopProgress)
+        self.verify_with(user, None, &NoopProgress)
     }
 
-    pub fn verify_with(&self, user: &UserId, progress: &dyn Progress) -> Result<bool, AppError> {
-        let span = tracing::info_span!("verify", uid = user.0);
+    pub fn verify_with(
+        &self,
+        user: &UserId,
+        method: Option<&MethodId>,
+        progress: &dyn Progress,
+    ) -> Result<bool, AppError> {
+        let method = self.resolve(method)?;
+        let span = tracing::info_span!("verify", uid = user.0, method = %method.id());
         let _g = span.enter();
-        self.require_healthy()?;
-
-        let bundle = self.load_enrolled(user)?;
-        let n_templates = bundle.templates.len();
-        let quorum_need = template_quorum_required(n_templates);
-        tracing::info!(
-            templates = n_templates,
-            quorum_required = quorum_need,
-            template_dim = bundle.templates.first().map(|e| e.dim()).unwrap_or(0),
-            "verify: templates loaded"
-        );
-
-        let t_stream = Instant::now();
-        let (probes, early) =
-            self.pull_probes("verify", self.streaming.verify, progress, |probes| {
-                let outcome = self.verification.verify_burst(&bundle, probes);
-                outcome.accepted.then_some(outcome)
-            })?;
-
-        let outcome: BurstVerificationOutcome =
-            early.unwrap_or_else(|| self.verification.verify_burst(&bundle, &probes));
-        tracing::info!(
-            accepted = outcome.accepted,
-            quorum = outcome.quorum,
-            best_sim = outcome.best_sim,
-            has_probe = outcome.has_probe,
-            elapsed_ms = t_stream.elapsed().as_millis(),
-            templates = n_templates,
-            "verify: match"
-        );
-        Ok(outcome.accepted)
+        self.require_healthy(method.as_ref())?;
+        let record = self.load_enrolled(user, method.as_ref())?;
+        method
+            .verify(&record, progress)
+            .map_err(AppError::from_method)
     }
 
     pub fn enroll(&self, user: &UserId) -> Result<(), AppError> {
-        self.enroll_with(user, &NoopProgress)
+        self.enroll_with(user, None, &NoopProgress)
     }
 
-    pub fn enroll_with(&self, user: &UserId, progress: &dyn Progress) -> Result<(), AppError> {
-        let span = tracing::info_span!("enroll", uid = user.0);
+    pub fn enroll_with(
+        &self,
+        user: &UserId,
+        method: Option<&MethodId>,
+        progress: &dyn Progress,
+    ) -> Result<(), AppError> {
+        let method = self.resolve(method)?;
+        let span = tracing::info_span!("enroll", uid = user.0, method = %method.id());
         let _g = span.enter();
-        self.require_healthy()?;
-
-        if self
-            .template_store
-            .load_all(user)?
-            .is_some_and(|b| !b.is_empty())
-        {
+        self.require_healthy(method.as_ref())?;
+        if self.template_store.load(user, method.id())?.is_some() {
             return Err(DomainError::AlreadyEnrolled.into());
         }
-
-        let template = self.template_from_capture("enroll", self.streaming.enroll, progress)?;
-        let mut bundle = TemplateBundle::with_pipeline(self.fingerprint.clone());
-        bundle.templates.push(template);
-        self.template_store.save_all(user, &bundle)?;
-        tracing::info!(
-            embedder = %self.fingerprint.embedder_id,
-            dim = self.fingerprint.embedding_dim,
-            "enroll: stored ok"
-        );
+        let captured = method
+            .capture(None, CaptureIntent::Create, progress)
+            .map_err(AppError::from_method)?;
+        self.store_capture(user, method.as_ref(), captured)?;
+        tracing::info!(pipeline = method.pipeline_id(), "enroll: stored ok");
         Ok(())
     }
 
     pub fn add_template(&self, user: &UserId) -> Result<(), AppError> {
-        self.add_template_with(user, &NoopProgress)
+        self.add_template_with(user, None, &NoopProgress)
     }
 
     pub fn add_template_with(
         &self,
         user: &UserId,
+        method: Option<&MethodId>,
         progress: &dyn Progress,
     ) -> Result<(), AppError> {
-        let span = tracing::info_span!("add_template", uid = user.0);
+        let method = self.resolve(method)?;
+        let span = tracing::info_span!("add_template", uid = user.0, method = %method.id());
         let _g = span.enter();
-        self.require_healthy()?;
-
-        let mut bundle = self.load_enrolled(user)?;
-        tracing::debug!(
-            existing_templates = bundle.templates.len(),
-            "add_template: loaded existing"
-        );
-
-        let new_t = self.template_from_capture("add_template", self.streaming.enroll, progress)?;
-        bundle.templates.push(new_t);
-        tracing::info!(
-            templates = bundle.templates.len(),
-            template_dim = bundle.templates.last().map(|e| e.dim()).unwrap_or(0),
-            "add_template: appended templates"
-        );
-        self.template_store.save_all(user, &bundle)?;
+        self.require_healthy(method.as_ref())?;
+        let existing = self.load_enrolled(user, method.as_ref())?;
+        let captured = method
+            .capture(Some(&existing), CaptureIntent::Append, progress)
+            .map_err(AppError::from_method)?;
+        self.store_capture(user, method.as_ref(), captured)?;
         tracing::info!("add_template: stored ok");
         Ok(())
     }

@@ -20,7 +20,7 @@ pub use face_detector::{FullFrameFaceDetector, build_face_detector};
 pub use face_embedder::{MockFaceEmbedder, build_face_embedder};
 pub use face_pose::{GeometricLandmarkPoseEstimator, PassthroughFacePoseEstimator};
 pub use health::ProbeHealth;
-pub use liveness::AlwaysLiveLiveness;
+pub use liveness::{AlwaysLiveLiveness, TextureLiveness};
 pub use matcher::CosineMatcher;
 pub use template_store::FileTemplateStore;
 pub use video::{MockVideoSource, V4lVideoSource};

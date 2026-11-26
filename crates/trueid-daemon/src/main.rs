@@ -1,7 +1,7 @@
 //! TrueID daemon: composition root plus adapters around `trueid-core`.
 //!
-//! Load config, take an instance lock, wire outbound adapters into
-//! [`trueid_core::TrueIdApp`], then serve the inbound Unix-socket adapter.
+//! Load config → instance lock → open camera/models → bind socket → optional
+//! privilege drop → serve until SIGTERM/SIGINT (drain in-flight IPC).
 
 use std::path::PathBuf;
 
@@ -9,6 +9,7 @@ mod adapters;
 mod composition;
 mod config;
 mod instance_lock;
+mod privileges;
 
 fn init_tracing(level: &str) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -43,11 +44,23 @@ fn main() -> std::io::Result<()> {
 
     let socket = resolved_socket_path(&cfg);
     let app = composition::build(&cfg)?;
-    adapters::inbound::run_unix_socket(
+
+    let bound = adapters::inbound::bind_unix_socket(
         &socket,
-        app,
         adapters::inbound::IpcServerConfig {
             socket_mode: cfg.ipc.socket_mode,
         },
-    )
+    )?;
+
+    if let Some(user) = cfg.daemon.user.as_deref().filter(|u| !u.is_empty()) {
+        let group = cfg.daemon.group.as_deref().filter(|g| !g.is_empty());
+        // Socket must be reachable after drop; chown before setuid.
+        privileges::chown_path(&bound.path, user, group)?;
+        if let Some(parent) = bound.path.parent() {
+            let _ = privileges::chown_path(parent, user, group);
+        }
+        privileges::drop_to(user, group)?;
+    }
+
+    adapters::inbound::serve_unix_socket(bound, app)
 }

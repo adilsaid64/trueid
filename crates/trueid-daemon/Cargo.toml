@@ -44,7 +44,9 @@ assets = [
 ]
 
 post_install_script = """
-mkdir -p /etc/trueid
+id trueid >/dev/null 2>&1 || useradd --system --home-dir /var/lib/trueid --shell /usr/sbin/nologin --groups video trueid
+mkdir -p /var/lib/trueid/models /var/lib/trueid/templates /etc/trueid
+chown -R trueid:trueid /var/lib/trueid || true
 systemctl daemon-reexec || true
 systemctl daemon-reload || true
 systemctl enable trueid || true

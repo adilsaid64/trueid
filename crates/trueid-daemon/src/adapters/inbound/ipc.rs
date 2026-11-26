@@ -4,20 +4,31 @@
 //! - Socket mode from config (default 0660).
 //! - SO_PEERCRED authorization: root may act for any uid; others only for self.
 //! - Streams [`Response::Progress`] then a final result.
+//! - SIGTERM / SIGINT stop accepting, then drain in-flight handlers.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use trueid_core::{AppError, Progress, TrueIdApp, UserId};
+use trueid_core::{AppError, MethodId, Progress, TrueIdApp, UserId};
 use trueid_ipc::{ErrorCode, IPC_PROTOCOL_VERSION, Request, Response};
+
+/// How long to wait for in-flight IPC handlers after the last accept.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
 pub struct IpcServerConfig {
     pub socket_mode: u32,
+}
+
+pub struct BoundSocket {
+    pub listener: UnixListener,
+    pub path: PathBuf,
 }
 
 struct WireProgress {
@@ -40,11 +51,8 @@ impl Progress for WireProgress {
     }
 }
 
-pub fn run_unix_socket(
-    path: &Path,
-    app: Arc<TrueIdApp>,
-    cfg: IpcServerConfig,
-) -> std::io::Result<()> {
+/// Bind + chmod the socket. Caller may chown / drop privileges before [`serve_unix_socket`].
+pub fn bind_unix_socket(path: &Path, cfg: IpcServerConfig) -> std::io::Result<BoundSocket> {
     if path.exists() {
         std::fs::remove_file(path)?;
     }
@@ -54,6 +62,7 @@ pub fn run_unix_socket(
 
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(cfg.socket_mode))?;
+    listener.set_nonblocking(true)?;
 
     tracing::info!(
         path = %path.display(),
@@ -62,25 +71,96 @@ pub fn run_unix_socket(
         "trueid-daemon listening (unix socket)"
     );
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
+    Ok(BoundSocket {
+        listener,
+        path: path.to_path_buf(),
+    })
+}
+
+/// Accept until SIGTERM/SIGINT, then drain in-flight connections and remove the socket file.
+pub fn serve_unix_socket(bound: BoundSocket, app: Arc<TrueIdApp>) -> std::io::Result<()> {
+    let BoundSocket { listener, path } = bound;
+    install_shutdown_handler()?;
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+
+    while !SHUTDOWN.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
                 let app = Arc::clone(&app);
+                let in_flight = Arc::clone(&in_flight);
+                in_flight.fetch_add(1, Ordering::SeqCst);
                 std::thread::Builder::new()
                     .name("trueid-ipc".into())
                     .spawn(move || {
                         if let Err(e) = handle_connection(stream, &app) {
                             tracing::warn!(error = %e, "ipc: connection error");
                         }
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
                     })?;
             }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 tracing::warn!(error = %err, "ipc: accept error");
             }
         }
     }
 
+    tracing::info!(
+        in_flight = in_flight.load(Ordering::SeqCst),
+        "shutdown: draining ipc handlers"
+    );
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    while in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        std::thread::sleep(ACCEPT_POLL);
+    }
+    let left = in_flight.load(Ordering::SeqCst);
+    if left > 0 {
+        tracing::warn!(left, "shutdown: drain timed out; exiting anyway");
+    } else {
+        tracing::info!("shutdown: drain complete");
+    }
+
+    drop(listener);
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, path = %path.display(), "shutdown: remove socket failed");
+    }
+
     Ok(())
+}
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+fn install_shutdown_handler() -> std::io::Result<()> {
+    // Async-signal-safe: only stores an atomic. Accept loop polls nonblocking.
+    let term = unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            signal_handler as *const () as libc::sighandler_t,
+        )
+    };
+    if term == libc::SIG_ERR {
+        return Err(std::io::Error::last_os_error());
+    }
+    let int = unsafe {
+        libc::signal(
+            libc::SIGINT,
+            signal_handler as *const () as libc::sighandler_t,
+        )
+    };
+    if int == libc::SIG_ERR {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+extern "C" fn signal_handler(_sig: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::SeqCst);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -123,7 +203,9 @@ fn authorize(peer: PeerCred, request: &Request) -> Result<(), Response> {
     }
     match request {
         Request::Ping => Ok(()),
-        Request::Verify { uid } | Request::Enroll { uid } | Request::AddTemplate { uid } => {
+        Request::Verify { uid, .. }
+        | Request::Enroll { uid, .. }
+        | Request::AddTemplate { uid, .. } => {
             if peer.uid == *uid {
                 Ok(())
             } else {
@@ -224,6 +306,24 @@ fn write_final(stream: &UnixStream, response: Response) -> std::io::Result<()> {
     stream.flush()
 }
 
+fn parse_method(method: Option<String>) -> Result<Option<MethodId>, Response> {
+    let Some(raw) = method else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Err(Response::error(
+            ErrorCode::InvalidRequest,
+            "method is empty",
+        ));
+    }
+    MethodId::new(&raw).map(Some).map_err(|_| {
+        Response::error(
+            ErrorCode::InvalidRequest,
+            format!("invalid method id `{raw}`"),
+        )
+    })
+}
+
 fn dispatch(app: &TrueIdApp, request: Request, progress: &dyn Progress) -> Response {
     match request {
         Request::Ping => match app.ping() {
@@ -232,17 +332,35 @@ fn dispatch(app: &TrueIdApp, request: Request, progress: &dyn Progress) -> Respo
             },
             Err(e) => map_app_error(e),
         },
-        Request::Verify { uid } => match app.verify_with(&UserId(uid), progress) {
-            Ok(accepted) => Response::VerifyResult { accepted },
-            Err(e) => map_app_error(e),
-        },
-        Request::Enroll { uid } => match app.enroll_with(&UserId(uid), progress) {
-            Ok(()) => Response::EnrollOk,
-            Err(e) => map_app_error(e),
-        },
-        Request::AddTemplate { uid } => match app.add_template_with(&UserId(uid), progress) {
-            Ok(()) => Response::AddTemplateOk,
-            Err(e) => map_app_error(e),
-        },
+        Request::Verify { uid, method } => {
+            let method = match parse_method(method) {
+                Ok(method) => method,
+                Err(response) => return response,
+            };
+            match app.verify_with(&UserId(uid), method.as_ref(), progress) {
+                Ok(accepted) => Response::VerifyResult { accepted },
+                Err(e) => map_app_error(e),
+            }
+        }
+        Request::Enroll { uid, method } => {
+            let method = match parse_method(method) {
+                Ok(method) => method,
+                Err(response) => return response,
+            };
+            match app.enroll_with(&UserId(uid), method.as_ref(), progress) {
+                Ok(()) => Response::EnrollOk,
+                Err(e) => map_app_error(e),
+            }
+        }
+        Request::AddTemplate { uid, method } => {
+            let method = match parse_method(method) {
+                Ok(method) => method,
+                Err(response) => return response,
+            };
+            match app.add_template_with(&UserId(uid), method.as_ref(), progress) {
+                Ok(()) => Response::AddTemplateOk,
+                Err(e) => map_app_error(e),
+            }
+        }
     }
 }

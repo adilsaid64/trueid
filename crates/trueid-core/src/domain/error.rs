@@ -23,4 +23,8 @@ pub enum DomainError {
     /// Live embedder/modality/dim does not match what produced the stored templates.
     #[error("template pipeline mismatch: {0}")]
     PipelineMismatch(String),
+
+    /// The requested method is not registered on this daemon.
+    #[error("unknown authentication method `{0}`")]
+    UnknownMethod(String),
 }

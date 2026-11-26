@@ -14,7 +14,7 @@ Project is still a work in progress and open to contributions :)
 
 ## Features I want to add next
 
-- Better liveness detector. Currently anything passes liveness; streaming gives more room to improve this later.
+- Learned face anti-spoof (FAS) model; current liveness is a texture/contrast quality gate.
 
 - Extend the CLI tool: delete templates, edit config, etc.
 

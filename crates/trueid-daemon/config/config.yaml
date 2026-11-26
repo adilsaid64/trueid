@@ -9,6 +9,13 @@ ipc:
   # 0660 — group members (e.g. via ACLs) can connect; peercred still gates ops.
   socket_mode: 432
 
+# When started as root without systemd User=, drop after camera open + socket bind.
+# Packaged unit already uses User=trueid — leave these unset in that case.
+daemon:
+  # user: trueid
+  # group: trueid
+
+
 camera:
   rgb_index: 0
   enable_rgb: true
@@ -41,9 +48,15 @@ verification:
       warmup_discard: 2
       max_frames: 3
 
+# Passive anti-spoof / quality gate on the aligned face (not a learned FAS model).
+liveness:
+  min_laplacian_var: 40.0
+  min_luma_std: 12.0
+
 # All of these require TRUEID_ALLOW_MOCKS=1 or the daemon refuses to start.
 development:
   mock_embedder: false
   mock_detector: false
   passthrough_aligner: false
   passthrough_pose_estimator: false
+  passthrough_liveness: false

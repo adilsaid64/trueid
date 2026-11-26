@@ -1,0 +1,22 @@
+---
+description: Test-driven development for TrueID Rust changes
+alwaysApply: true
+---
+
+# Test-driven development
+
+Write a failing test that names one behavior, then the code that makes it pass.
+
+- One behavior per test. The name states the outcome (`verify_unknown_method_does_not_capture`).
+- Fakes implement ports. Do not open cameras, ONNX models, or sockets in `trueid-core` tests.
+- A new branch in `TrueIdApp` needs a registry test that uses two fake authenticators.
+- Do not assert on private fields. Assert on returned records, error codes, and whether a fake was called.
+- Run `cargo test --workspace` before finishing a behavior change.
+
+```rust
+// BAD: production match arm added, no second method in the test
+fn verify(&self, user: &UserId) -> Result<bool, AppError> { self.face.verify(user) }
+
+// GOOD: failing test first — explicit method never reads the other record
+fn explicit_method_does_not_touch_the_other_enrollment() { /* two scripted authenticators */ }
+```

@@ -33,6 +33,16 @@ impl PipelineFingerprint {
             && self.modality == other.modality
             && self.embedding_dim == other.embedding_dim
     }
+
+    /// Opaque token stored on an enrollment. Equality is the compatibility check.
+    pub fn token(&self) -> String {
+        format!(
+            "{}\u{1e}{}\u{1e}{}",
+            self.embedder_id,
+            self.modality.as_str(),
+            self.embedding_dim
+        )
+    }
 }
 
 /// All probe templates for one user (from the active camera stream at enrollment time).
