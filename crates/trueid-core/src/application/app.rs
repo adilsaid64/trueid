@@ -77,14 +77,15 @@ impl TrueIdApp {
         method: &dyn BiometricAuthenticator,
         record: &EnrollmentRecord,
     ) -> Result<(), AppError> {
-        match &record.pipeline_id {
-            None => Err(DomainError::LegacyTemplatesRequireReenroll.into()),
-            Some(stored) if stored == method.pipeline_id() => Ok(()),
-            Some(stored) => Err(DomainError::PipelineMismatch(format!(
-                "stored pipeline={stored}; live pipeline={}",
+        if record.pipeline_id == method.pipeline_id() {
+            Ok(())
+        } else {
+            Err(DomainError::PipelineMismatch(format!(
+                "stored pipeline={}; live pipeline={}",
+                record.pipeline_id,
                 method.pipeline_id()
             ))
-            .into()),
+            .into())
         }
     }
 
@@ -105,12 +106,12 @@ impl TrueIdApp {
         &self,
         user: &UserId,
         method: &dyn BiometricAuthenticator,
-        captured: EnrollmentRecord,
+        payload: Vec<u8>,
     ) -> Result<(), AppError> {
         let record = EnrollmentRecord {
             method_id: method.id().clone(),
-            pipeline_id: Some(method.pipeline_id().to_string()),
-            payload: captured.payload,
+            pipeline_id: method.pipeline_id().to_string(),
+            payload,
         };
         self.template_store.save(user, &record)?;
         Ok(())

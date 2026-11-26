@@ -7,9 +7,13 @@ mod authenticator;
 mod error;
 mod pipeline;
 mod record;
+mod templates;
+mod verification;
 
 pub use authenticator::{FaceAuthenticator, FaceAuthenticatorDeps};
-pub use record::enrollment_from_legacy_bundle;
+
+#[cfg(test)]
+pub(crate) use templates::PipelineFingerprint;
 
 #[cfg(test)]
 pub(crate) use record::{decode_templates, encode_templates};

@@ -65,8 +65,18 @@ fn rpc(request: Request) -> RpcOutcome {
                     None => eprintln!("progress: {stage}"),
                 }
             }
-            if let Response::Error { code, message } = &outcome.response {
-                eprintln!("daemon error [{}]: {message}", code.as_str());
+            if let Response::Error {
+                code,
+                message,
+                detail,
+            } = &outcome.response
+            {
+                match detail {
+                    Some(detail) => {
+                        eprintln!("daemon error [{}/{}]: {message}", code.as_str(), detail)
+                    }
+                    None => eprintln!("daemon error [{}]: {message}", code.as_str()),
+                }
                 let exit = match code {
                     ErrorCode::Busy => 3,
                     ErrorCode::Unauthorized => 4,

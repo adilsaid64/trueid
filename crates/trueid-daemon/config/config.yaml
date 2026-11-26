@@ -15,48 +15,48 @@ daemon:
   # user: trueid
   # group: trueid
 
-
-camera:
-  rgb_index: 0
-  enable_rgb: true
-  ir_index: 2
-  enable_ir: false
-  width: 640
-  height: 480
-  mock: false
-  v4l:
-    rotate_180: false
-    flip_vertical: false
-
-models:
-  face_embedding: /var/lib/trueid/models/face_embedding.onnx
-  face_detector: /var/lib/trueid/models/face_detection_yunet_2023mar.onnx
-
 paths:
   templates: /var/lib/trueid/templates
   runtime_dir: /run/trueid
   # debug_aligned_faces: /tmp/trueid-aligned
   # debug_v4l_frames: /tmp/trueid-v4l
 
-verification:
-  match_threshold: 0.70
-  capture:
-    enroll:
-      warmup_discard: 2
-      max_frames: 5
-    verify:
-      warmup_discard: 2
-      max_frames: 3
-
-# Passive anti-spoof / quality gate on the aligned face (not a learned FAS model).
-liveness:
-  min_laplacian_var: 40.0
-  min_luma_std: 12.0
-
-# All of these require TRUEID_ALLOW_MOCKS=1 or the daemon refuses to start.
-development:
-  mock_embedder: false
-  mock_detector: false
-  passthrough_aligner: false
-  passthrough_pose_estimator: false
-  passthrough_liveness: false
+auth:
+  default: face
+  methods:
+    - id: face
+      kind: face
+      camera:
+        rgb_index: 0
+        enable_rgb: true
+        ir_index: 2
+        enable_ir: false
+        width: 640
+        height: 480
+        mock: false
+        v4l:
+          rotate_180: false
+          flip_vertical: false
+      models:
+        face_embedding: /var/lib/trueid/models/face_embedding.onnx
+        face_detector: /var/lib/trueid/models/face_detection_yunet_2023mar.onnx
+      verification:
+        match_threshold: 0.70
+        capture:
+          enroll:
+            warmup_discard: 2
+            max_frames: 5
+          verify:
+            warmup_discard: 2
+            max_frames: 3
+      # Passive anti-spoof / quality gate on the aligned face (not a learned FAS model).
+      liveness:
+        min_laplacian_var: 40.0
+        min_luma_std: 12.0
+      # All of these require TRUEID_ALLOW_MOCKS=1 or the daemon refuses to start.
+      development:
+        mock_embedder: false
+        mock_detector: false
+        passthrough_aligner: false
+        passthrough_pose_estimator: false
+        passthrough_liveness: false

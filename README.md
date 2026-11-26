@@ -104,10 +104,10 @@ sudo vim /etc/trueid/config.yaml
 
 Important keys:
 
-- **Camera:** `enable_rgb` / `enable_ir` (one true), `rgb_index` / `ir_index`, resolution. `mock` (and other `development.*` flags) require `TRUEID_ALLOW_MOCKS=1` or the daemon refuses to start.
+- **Methods:** `auth.default` and `auth.methods`. A face method sets `camera.enable_rgb` / `camera.enable_ir` (exactly one), indexes, and resolution. `camera.mock` and `development.*` require `TRUEID_ALLOW_MOCKS=1` or the daemon refuses to start.
 - **IPC:** `ipc.socket_path` (overridable with `TRUEID_SOCKET`), `ipc.socket_mode` (default `0660`). Clients are authorized via `SO_PEERCRED` (root → any uid; others → self only).
 - **Paths:** `paths.templates` and `paths.runtime_dir` (instance lock + socket parent).
-- **Verification:** `verification.match_threshold`, and `verification.capture` with `warmup_discard` plus **`max_frames`** per operation (enroll vs verify). Legacy YAML may still use `frame_count`; it is accepted as an alias for `max_frames`.
+- **Verification:** each face method has `verification.match_threshold` and `verification.capture` with `warmup_discard` plus `max_frames` for enroll and verify.
 
 Enroll/verify can take **tens of seconds** (camera + models). The CLI waits up to the IPC read timeout (see `trueid_ipc::IPC_READ_TIMEOUT`) and prints progress lines.
 

@@ -78,22 +78,15 @@ pub enum ErrorCode {
     Busy,
     NoEnrollment,
     AlreadyEnrolled,
-    NoUsableFace,
-    LegacyTemplates,
     PipelineMismatch,
     Capture,
-    Detect,
-    Align,
-    Liveness,
-    NotLive,
-    Pose,
-    NotFrontal,
-    Embed,
     Store,
     Unauthorized,
     InvalidRequest,
     InvalidConfig,
     UnknownMethod,
+    /// The method rejected the sample. The method's own code is `Response` detail.
+    SampleRejected,
     Internal,
 }
 
@@ -104,22 +97,14 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::NoEnrollment => "no_enrollment",
             Self::AlreadyEnrolled => "already_enrolled",
-            Self::NoUsableFace => "no_usable_face",
-            Self::LegacyTemplates => "legacy_templates",
             Self::PipelineMismatch => "pipeline_mismatch",
             Self::Capture => "capture",
-            Self::Detect => "detect",
-            Self::Align => "align",
-            Self::Liveness => "liveness",
-            Self::NotLive => "not_live",
-            Self::Pose => "pose",
-            Self::NotFrontal => "not_frontal",
-            Self::Embed => "embed",
             Self::Store => "store",
             Self::Unauthorized => "unauthorized",
             Self::InvalidRequest => "invalid_request",
             Self::InvalidConfig => "invalid_config",
             Self::UnknownMethod => "unknown_method",
+            Self::SampleRejected => "sample_rejected",
             Self::Internal => "internal",
         }
     }
@@ -131,21 +116,12 @@ impl ErrorCode {
             "busy" => Self::Busy,
             "no_enrollment" => Self::NoEnrollment,
             "already_enrolled" => Self::AlreadyEnrolled,
-            "no_usable_face" => Self::NoUsableFace,
-            "legacy_templates" => Self::LegacyTemplates,
             "pipeline_mismatch" => Self::PipelineMismatch,
             "capture" => Self::Capture,
-            "detect" => Self::Detect,
-            "align" => Self::Align,
-            "liveness" => Self::Liveness,
-            "not_live" => Self::NotLive,
-            "pose" => Self::Pose,
-            "not_frontal" => Self::NotFrontal,
-            "embed" | "embed_aggregate" => Self::Embed,
             "store" => Self::Store,
             "invalid_config" => Self::InvalidConfig,
             "unknown_method" => Self::UnknownMethod,
-            _ => Self::Internal,
+            _ => Self::SampleRejected,
         }
     }
 }
@@ -169,6 +145,9 @@ pub enum Response {
     Error {
         code: ErrorCode,
         message: String,
+        /// Method-defined code when `code` is [`ErrorCode::SampleRejected`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 
@@ -181,6 +160,7 @@ impl Response {
         Self::Error {
             code,
             message: message.into(),
+            detail: None,
         }
     }
 }
@@ -314,10 +294,14 @@ mod tests {
             ErrorCode::PipelineMismatch
         );
         assert_eq!(
-            ErrorCode::from_app_code("legacy_templates"),
-            ErrorCode::LegacyTemplates
+            ErrorCode::from_app_code("no_usable_face"),
+            ErrorCode::SampleRejected
         );
-        assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::Internal);
+        assert_eq!(
+            ErrorCode::from_app_code("not_frontal"),
+            ErrorCode::SampleRejected
+        );
+        assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::SampleRejected);
         assert_eq!(
             ErrorCode::from_app_code("unknown_method"),
             ErrorCode::UnknownMethod
@@ -356,21 +340,13 @@ mod tests {
             "busy",
             "no_enrollment",
             "already_enrolled",
-            "no_usable_face",
-            "legacy_templates",
             "pipeline_mismatch",
             "capture",
-            "detect",
-            "align",
-            "liveness",
-            "not_live",
-            "pose",
-            "not_frontal",
-            "embed",
-            "embed_aggregate",
             "store",
             "invalid_config",
             "unknown_method",
+            "no_usable_face",
+            "not_frontal",
         ] {
             assert_ne!(
                 ErrorCode::from_app_code(code),

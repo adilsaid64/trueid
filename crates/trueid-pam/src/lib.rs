@@ -60,12 +60,16 @@ fn lookup_uid(username: &CStr) -> Result<uid_t, c_int> {
 
 fn map_daemon_error(code: ErrorCode) -> c_int {
     match code {
-        ErrorCode::Busy => PAM_AUTHINFO_UNAVAIL,
-        ErrorCode::Unhealthy | ErrorCode::Capture | ErrorCode::Internal => PAM_AUTHINFO_UNAVAIL,
-        ErrorCode::Unauthorized => PAM_AUTH_ERR,
-        ErrorCode::NoEnrollment => PAM_AUTH_ERR,
-        ErrorCode::NoUsableFace | ErrorCode::NotLive | ErrorCode::NotFrontal => PAM_AUTH_ERR,
-        _ => PAM_AUTH_ERR,
+        ErrorCode::Busy | ErrorCode::Unhealthy | ErrorCode::Capture | ErrorCode::Internal => {
+            PAM_AUTHINFO_UNAVAIL
+        }
+        ErrorCode::SampleRejected
+        | ErrorCode::Unauthorized
+        | ErrorCode::NoEnrollment
+        | ErrorCode::AlreadyEnrolled
+        | ErrorCode::PipelineMismatch
+        | ErrorCode::UnknownMethod => PAM_AUTH_ERR,
+        ErrorCode::Store | ErrorCode::InvalidRequest | ErrorCode::InvalidConfig => PAM_AUTH_ERR,
     }
 }
 

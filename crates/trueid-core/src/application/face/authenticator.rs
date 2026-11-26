@@ -5,12 +5,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::application::streaming::{StreamLimits, StreamingPolicy};
-use crate::application::verification_decision::VerificationDecider;
-use crate::domain::error::DomainError;
-use crate::domain::{
-    Embedding, EnrollmentRecord, MethodId, PipelineFingerprint, TEMPLATE_SCHEMA_VERSION,
-    TemplateBundle,
-};
+use crate::domain::{Embedding, EnrollmentRecord, MethodId};
+
+use super::templates::{PipelineFingerprint, TemplateBundle};
+use super::verification::VerificationDecider;
 use crate::ports::{
     BiometricAuthenticator, CaptureError, CaptureIntent, EmbeddingMatcher, FaceAligner,
     FaceDetector, FaceEmbedder, FacePoseEstimator, Health, HealthStatus, LivenessChecker,
@@ -71,12 +69,8 @@ impl FaceAuthenticator {
         }
     }
 
-    fn record_from_templates(&self, templates: Vec<Embedding>) -> EnrollmentRecord {
-        EnrollmentRecord {
-            method_id: self.id.clone(),
-            pipeline_id: Some(self.pipeline_id.clone()),
-            payload: encode_templates(&templates),
-        }
+    fn payload_from_templates(&self, templates: &[Embedding]) -> Vec<u8> {
+        encode_templates(templates)
     }
 
     fn templates_from(&self, record: &EnrollmentRecord) -> Result<Vec<Embedding>, MethodError> {
@@ -166,10 +160,9 @@ impl FaceAuthenticator {
         let embeddings: Vec<Embedding> = probes.into_iter().flatten().collect();
         if embeddings.is_empty() {
             tracing::warn!(op, "no usable embeddings from any frame");
-            return Err(DomainError::NoUsableFaceInCapture.into());
+            return Err(FaceError::NoUsableSample);
         }
-        let template =
-            Embedding::try_average(&embeddings).ok_or(DomainError::EmbeddingAggregationFailed)?;
+        let template = Embedding::try_average(&embeddings).ok_or(FaceError::AggregationFailed)?;
         debug_assert_eq!(
             template.dim(),
             self.fingerprint.embedding_dim,
@@ -203,7 +196,7 @@ impl BiometricAuthenticator for FaceAuthenticator {
         existing: Option<&EnrollmentRecord>,
         intent: CaptureIntent,
         progress: &dyn Progress,
-    ) -> Result<EnrollmentRecord, MethodError> {
+    ) -> Result<Vec<u8>, MethodError> {
         let op = match intent {
             CaptureIntent::Create => "enroll",
             CaptureIntent::Append => "add_template",
@@ -225,7 +218,7 @@ impl BiometricAuthenticator for FaceAuthenticator {
                 templates
             }
         };
-        Ok(self.record_from_templates(templates))
+        Ok(self.payload_from_templates(&templates))
     }
 
     fn verify(
@@ -234,11 +227,8 @@ impl BiometricAuthenticator for FaceAuthenticator {
         progress: &dyn Progress,
     ) -> Result<bool, MethodError> {
         let templates = self.templates_from(enrolled)?;
-        let bundle = TemplateBundle {
-            schema_version: TEMPLATE_SCHEMA_VERSION,
-            pipeline: Some(self.fingerprint.clone()),
-            templates,
-        };
+        let mut bundle = TemplateBundle::new(self.fingerprint.clone());
+        bundle.templates = templates;
         let n_templates = bundle.templates.len();
         tracing::info!(
             method = %self.id,

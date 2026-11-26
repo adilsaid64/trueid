@@ -222,7 +222,17 @@ fn authorize(peer: PeerCred, request: &Request) -> Result<(), Response> {
 }
 
 fn map_app_error(err: AppError) -> Response {
-    Response::error(ErrorCode::from_app_code(err.code()), err.to_string())
+    match &err {
+        AppError::Method { code, .. } => {
+            let wire = ErrorCode::from_app_code(code);
+            Response::Error {
+                code: wire,
+                message: err.to_string(),
+                detail: (wire == ErrorCode::SampleRejected).then(|| (*code).to_string()),
+            }
+        }
+        other => Response::error(ErrorCode::from_app_code(other.code()), other.to_string()),
+    }
 }
 
 fn handle_connection(stream: UnixStream, app: &TrueIdApp) -> std::io::Result<()> {
@@ -279,7 +289,7 @@ fn handle_connection(stream: UnixStream, app: &TrueIdApp) -> std::io::Result<()>
 
     let response = dispatch(app, request, &progress);
 
-    if let Response::Error { code, message } = &response {
+    if let Response::Error { code, message, .. } = &response {
         tracing::warn!(op, ?code, error = %message, "ipc: request failed");
     }
 

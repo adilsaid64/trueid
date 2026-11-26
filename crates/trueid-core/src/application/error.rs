@@ -36,14 +36,11 @@ impl AppError {
         }
     }
 
-    /// Stable machine-readable code for IPC / PAM.
+    /// Stable machine-readable code. Method-specific codes pass through [`Self::Method`].
     pub fn code(&self) -> &'static str {
         match self {
             Self::Domain(DomainError::NoEnrolledTemplate) => "no_enrollment",
             Self::Domain(DomainError::AlreadyEnrolled) => "already_enrolled",
-            Self::Domain(DomainError::NoUsableFaceInCapture) => "no_usable_face",
-            Self::Domain(DomainError::EmbeddingAggregationFailed) => "embed_aggregate",
-            Self::Domain(DomainError::LegacyTemplatesRequireReenroll) => "legacy_templates",
             Self::Domain(DomainError::PipelineMismatch(_)) => "pipeline_mismatch",
             Self::Domain(DomainError::UnknownMethod(_)) => "unknown_method",
             Self::Unhealthy(_) => "unhealthy",

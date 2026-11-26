@@ -36,11 +36,11 @@ TRUEID_SOCKET=/tmp/trueid.sock TRUEID_DEV=1 TRUEID_ALLOW_MOCKS=1 \
   cargo run -p trueid-daemon
 ```
 
-Real camera: set `models.face_embedding` and `models.face_detector` to your ONNX paths (defaults under `/var/lib/trueid/models/`). Do **not** set `TRUEID_ALLOW_MOCKS` in production.
+Real camera: set the face method's `models.face_embedding` and `models.face_detector` to your ONNX paths (defaults under `/var/lib/trueid/models/`). Do **not** set `TRUEID_ALLOW_MOCKS` in production.
 
 `paths.debug_v4l_frames`: decoded frames as PNGs under `rgb/…` or `ir/…` per streaming session.
 
-`verification.capture`: `warmup_discard` frames are discarded, then at most `max_frames` frames are pulled per enroll/verify/add-template (YAML may use legacy key `frame_count`).
+`verification.capture` on a face method: `warmup_discard` frames are discarded, then at most `max_frames` frames are pulled per enroll, verify, and add-template.
 
 ## CLI
 

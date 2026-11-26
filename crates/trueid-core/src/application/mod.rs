@@ -8,4 +8,3 @@ pub mod error;
 pub mod face;
 pub mod progress;
 pub mod streaming;
-pub mod verification_decision;

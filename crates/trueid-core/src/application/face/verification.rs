@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
-use crate::domain::{Embedding, TemplateBundle};
+use crate::domain::Embedding;
 use crate::ports::EmbeddingMatcher;
+
+use super::templates::TemplateBundle;
 
 pub fn template_quorum_required(template_count: usize) -> usize {
     template_count.div_ceil(2)
@@ -85,7 +87,10 @@ impl VerificationDecider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Embedding;
+    use crate::domain::{Embedding, StreamModality};
+    use crate::ports::EmbeddingMatcher;
+
+    use super::super::templates::PipelineFingerprint;
 
     struct ExactMatcher;
     impl EmbeddingMatcher for ExactMatcher {
@@ -96,6 +101,16 @@ mod tests {
         fn similarity(&self, probe: &Embedding, enrolled: &Embedding) -> Option<f32> {
             Some(if probe == enrolled { 1.0 } else { 0.0 })
         }
+    }
+
+    fn bundle(templates: Vec<Embedding>) -> TemplateBundle {
+        let mut bundle = TemplateBundle::new(PipelineFingerprint::new(
+            "test",
+            StreamModality::Rgb,
+            templates.first().map(|e| e.dim()).unwrap_or(0),
+        ));
+        bundle.templates = templates;
+        bundle
     }
 
     #[test]
@@ -109,30 +124,28 @@ mod tests {
 
     #[test]
     fn verify_burst_accept_on_quorum() {
-        let mut bundle = TemplateBundle::empty();
-        bundle.templates = vec![
+        let templates = bundle(vec![
             Embedding::new(vec![1.0, 0.0]),
             Embedding::new(vec![0.0, 1.0]),
-        ];
+        ]);
         let matcher: Arc<dyn EmbeddingMatcher> = Arc::new(ExactMatcher);
         let decider = VerificationDecider::new(matcher);
         let probe_ok = Embedding::new(vec![0.0, 1.0]);
-        let out = decider.verify_burst(&bundle, &[Some(probe_ok), None]);
+        let out = decider.verify_burst(&templates, &[Some(probe_ok), None]);
         assert!(out.accepted);
         assert!(out.quorum);
     }
 
     #[test]
     fn verify_burst_reject_when_quorum_not_met() {
-        let mut bundle = TemplateBundle::empty();
-        bundle.templates = vec![
+        let templates = bundle(vec![
             Embedding::new(vec![1.0, 0.0]),
             Embedding::new(vec![0.0, 1.0]),
             Embedding::new(vec![0.0, 0.0, 1.0]),
-        ];
+        ]);
         let matcher: Arc<dyn EmbeddingMatcher> = Arc::new(ExactMatcher);
         let decider = VerificationDecider::new(matcher);
-        let out = decider.verify_burst(&bundle, &[Some(Embedding::new(vec![0.0, 0.0, 1.0]))]);
+        let out = decider.verify_burst(&templates, &[Some(Embedding::new(vec![0.0, 0.0, 1.0]))]);
         assert!(!out.accepted);
     }
 }

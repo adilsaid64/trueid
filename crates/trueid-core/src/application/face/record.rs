@@ -1,4 +1,4 @@
-use crate::domain::{Embedding, EnrollmentRecord, MethodId, PipelineFingerprint, TemplateBundle};
+use crate::domain::Embedding;
 use crate::ports::MethodError;
 
 const MAGIC: &[u8; 4] = b"TID1";
@@ -55,18 +55,6 @@ pub(crate) fn decode_templates(payload: &[u8]) -> Result<Vec<Embedding>, MethodE
         ));
     }
     Ok(templates)
-}
-
-/// Build the face payload for a pre-method template file.
-pub fn enrollment_from_legacy_bundle(
-    method: MethodId,
-    bundle: &TemplateBundle,
-) -> EnrollmentRecord {
-    EnrollmentRecord {
-        method_id: method,
-        pipeline_id: bundle.pipeline.as_ref().map(PipelineFingerprint::token),
-        payload: encode_templates(&bundle.templates),
-    }
 }
 
 #[cfg(test)]

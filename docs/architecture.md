@@ -31,8 +31,8 @@ Driving adapters call `TrueIdApp` methods. They never construct V4L or ONNX type
 - **AuthZ:** `SO_PEERCRED` — root may act for any uid; other peers only for their own uid. Ping is open to anyone who can connect.
 - **Concurrency:** one thread per IPC connection; camera sessions return `busy` when exclusive.
 - **Mocks:** any `development.*` / `camera.mock` flag requires `TRUEID_ALLOW_MOCKS=1`.
-- **IPC v3:** progress lines, then a final response; errors include a stable `code`.
-- **Template pipeline fingerprint:** each bundle stores embedder id, modality, and embedding dim. Legacy files without a fingerprint require re-enroll. Model swaps that change the fingerprint refuse verify until users re-enroll.
+- **IPC v4:** progress lines, then a final response. Application errors use a stable `code`. A method-specific failure is `sample_rejected` with the method code in `detail`.
+- **Pipeline token:** each enrollment stores the method's pipeline id. A model or sensor change that changes the token refuses verify until that method is enrolled again.
 - **Fail-fast boot:** config validation, model file presence, embedder probe inference, and one camera smoke frame happen before the socket is bound.
 
 ## Where to add something
@@ -66,7 +66,7 @@ sequenceDiagram
     App->>VideoSource: open_session()
     VideoSource-->>App: VideoSession
 
-    App->>Store: load TemplateBundle
+    App->>Store: load EnrollmentRecord
     loop up to max_frames (after warmup_discard)
         App->>VideoSession: next_frame()
         VideoSession-->>App: Frame

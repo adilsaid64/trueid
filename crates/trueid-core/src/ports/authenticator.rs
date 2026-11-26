@@ -49,12 +49,13 @@ pub trait BiometricAuthenticator: Send + Sync {
 
     fn health(&self) -> HealthStatus;
 
+    /// Returns the method-private payload. The application stamps method id and pipeline id.
     fn capture(
         &self,
         existing: Option<&EnrollmentRecord>,
         intent: CaptureIntent,
         progress: &dyn Progress,
-    ) -> Result<EnrollmentRecord, MethodError>;
+    ) -> Result<Vec<u8>, MethodError>;
 
     fn verify(
         &self,

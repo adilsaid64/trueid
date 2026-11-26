@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-use crate::domain::error::DomainError;
 use crate::ports::{
     AlignError, CaptureError, DetectError, FaceEmbedError, LivenessError, MethodError, PoseError,
 };
@@ -8,8 +7,11 @@ use crate::ports::{
 /// Failures inside the face strategy. Converted to [`MethodError`] at the boundary.
 #[derive(Debug, Error)]
 pub enum FaceError {
-    #[error(transparent)]
-    Domain(#[from] DomainError),
+    #[error("no face passed the pipeline in this capture")]
+    NoUsableSample,
+
+    #[error("could not average embeddings")]
+    AggregationFailed,
 
     #[error(transparent)]
     Capture(CaptureError),
@@ -39,13 +41,8 @@ impl From<CaptureError> for FaceError {
 impl FaceError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Domain(DomainError::NoEnrolledTemplate) => "no_enrollment",
-            Self::Domain(DomainError::AlreadyEnrolled) => "already_enrolled",
-            Self::Domain(DomainError::NoUsableFaceInCapture) => "no_usable_face",
-            Self::Domain(DomainError::EmbeddingAggregationFailed) => "embed_aggregate",
-            Self::Domain(DomainError::LegacyTemplatesRequireReenroll) => "legacy_templates",
-            Self::Domain(DomainError::PipelineMismatch(_)) => "pipeline_mismatch",
-            Self::Domain(DomainError::UnknownMethod(_)) => "unknown_method",
+            Self::NoUsableSample => "no_usable_face",
+            Self::AggregationFailed => "embed_aggregate",
             Self::Capture(CaptureError::Busy) => "busy",
             Self::Capture(_) => "capture",
             Self::Detect(_) => "detect",

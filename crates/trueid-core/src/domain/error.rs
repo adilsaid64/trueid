@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+/// Failures the application decides, independent of which biometric ran.
 #[derive(Debug, Error)]
 pub enum DomainError {
     #[error("no enrolled template for this user")]
@@ -8,19 +9,7 @@ pub enum DomainError {
     #[error("user already has an enrolled template")]
     AlreadyEnrolled,
 
-    #[error("could not average embeddings")]
-    EmbeddingAggregationFailed,
-
-    #[error("no face passed the pipeline in this capture")]
-    NoUsableFaceInCapture,
-
-    /// Stored templates were written by an older daemon with no pipeline id.
-    #[error(
-        "enrolled templates have no pipeline fingerprint; re-enroll after upgrading the daemon"
-    )]
-    LegacyTemplatesRequireReenroll,
-
-    /// Live embedder/modality/dim does not match what produced the stored templates.
+    /// Live pipeline token does not match the token stored with the enrollment.
     #[error("template pipeline mismatch: {0}")]
     PipelineMismatch(String),
 

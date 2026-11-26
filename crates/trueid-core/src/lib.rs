@@ -10,17 +10,14 @@ pub mod ports;
 
 pub use application::app::{TrueIdApp, TrueIdAppDeps};
 pub use application::error::AppError;
-pub use application::face::{
-    FaceAuthenticator, FaceAuthenticatorDeps, enrollment_from_legacy_bundle,
-};
+pub use application::face::{FaceAuthenticator, FaceAuthenticatorDeps};
 pub use application::progress::{NoopProgress, Progress};
 pub use application::streaming::{StreamLimits, StreamingPolicy};
-pub use application::verification_decision::{BurstVerificationOutcome, VerificationDecider};
 pub use domain::error::DomainError;
 pub use domain::{
     BoundingBox, ENROLLMENT_SCHEMA_VERSION, Embedding, EmbeddingSummary, EnrollmentRecord,
-    FaceDetection, FaceLandmarks, Frame, FrameError, MethodId, MethodIdError, PipelineFingerprint,
-    PixelFormat, StreamModality, TEMPLATE_SCHEMA_VERSION, TemplateBundle, UserId,
+    FaceDetection, FaceLandmarks, Frame, FrameError, MethodId, MethodIdError, PixelFormat,
+    StreamModality, UserId,
 };
 pub use ports::{
     AlignError, BiometricAuthenticator, CaptureError, CaptureIntent, DetectError, EmbeddingMatcher,

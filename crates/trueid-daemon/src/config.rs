@@ -21,18 +21,12 @@ pub const DEV_ENV: &str = "TRUEID_DEV";
 pub const ALLOW_MOCKS_ENV: &str = "TRUEID_ALLOW_MOCKS";
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub logging: LoggingConfig,
     pub ipc: IpcConfig,
     pub daemon: DaemonConfig,
-    pub camera: CameraConfig,
-    pub models: ModelsConfig,
     pub paths: PathsConfig,
-    pub verification: VerificationConfig,
-    pub liveness: LivenessConfig,
-    pub development: DevelopmentConfig,
-    /// Named methods. Empty means the top-level camera block is one `face` method.
     pub auth: AuthConfig,
 }
 
@@ -133,8 +127,7 @@ pub struct CapturePolicyYaml {
 #[serde(default)]
 pub struct StreamLimitsYaml {
     pub warmup_discard: u32,
-    /// Maximum frames to pull from the camera after warmup (legacy key: `frame_count`).
-    #[serde(alias = "frame_count")]
+    /// Maximum frames to pull from the camera after warmup.
     pub max_frames: u32,
 }
 
@@ -175,15 +168,15 @@ pub struct AuthMethodConfig {
     pub id: String,
     pub kind: String,
     #[serde(default)]
-    pub camera: Option<CameraConfig>,
+    pub camera: CameraConfig,
     #[serde(default)]
-    pub models: Option<ModelsConfig>,
+    pub models: ModelsConfig,
     #[serde(default)]
-    pub verification: Option<VerificationConfig>,
+    pub verification: VerificationConfig,
     #[serde(default)]
-    pub liveness: Option<LivenessConfig>,
+    pub liveness: LivenessConfig,
     #[serde(default)]
-    pub development: Option<DevelopmentConfig>,
+    pub development: DevelopmentConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,15 +285,10 @@ fn development_uses_mocks(dev: &DevelopmentConfig) -> bool {
 
 impl Config {
     pub fn uses_mocks(&self) -> bool {
-        let top = self.camera.mock || development_uses_mocks(&self.development);
-        let methods = self.auth.methods.iter().any(|method| {
-            method.camera.as_ref().is_some_and(|camera| camera.mock)
-                || method
-                    .development
-                    .as_ref()
-                    .is_some_and(development_uses_mocks)
-        });
-        top || methods
+        self.auth
+            .methods
+            .iter()
+            .any(|method| method.camera.mock || development_uses_mocks(&method.development))
     }
 
     pub fn refuse_mocks_unless_allowed(&self) -> io::Result<()> {
@@ -323,25 +311,10 @@ impl Config {
         ))
     }
 
-    /// Method list after applying legacy top-level camera settings.
-    ///
-    /// Does not check that model files exist. [`Self::validate`] does.
+    /// Named methods from `auth.methods`. Does not check that model files exist.
     pub fn resolve_auth(&self) -> io::Result<ResolvedAuth> {
         if self.auth.methods.is_empty() {
-            let id = MethodId::face();
-            let default_method = match &self.auth.default {
-                None => id.clone(),
-                Some(raw) => parse_method_id(raw)?,
-            };
-            if default_method != id {
-                return Err(invalid(format!(
-                    "legacy config only provides method `face` (auth.default is `{default_method}`)"
-                )));
-            }
-            return Ok(ResolvedAuth {
-                default_method: id.clone(),
-                methods: vec![self.materialize_face(id, None)?],
-            });
+            return Err(invalid("auth.methods is required"));
         }
 
         let mut methods = Vec::with_capacity(self.auth.methods.len());
@@ -360,7 +333,7 @@ impl Config {
                 }
             };
             let resolved = match kind {
-                MethodKind::Face => self.materialize_face(id, Some(method))?,
+                MethodKind::Face => materialize_face(method, id)?,
             };
             methods.push(resolved);
         }
@@ -384,70 +357,58 @@ impl Config {
             methods,
         })
     }
+}
 
-    fn materialize_face(
-        &self,
-        id: MethodId,
-        method: Option<&AuthMethodConfig>,
-    ) -> io::Result<ResolvedMethod> {
-        let camera = method
-            .and_then(|method| method.camera.clone())
-            .unwrap_or_else(|| self.camera.clone());
-        let models = method
-            .and_then(|method| method.models.clone())
-            .unwrap_or_else(|| self.models.clone());
-        let verification = method
-            .and_then(|method| method.verification.clone())
-            .unwrap_or_else(|| self.verification.clone());
-        let liveness = method
-            .and_then(|method| method.liveness.clone())
-            .unwrap_or_else(|| self.liveness.clone());
-        let development = method
-            .and_then(|method| method.development.clone())
-            .unwrap_or_else(|| self.development.clone());
+fn materialize_face(method: &AuthMethodConfig, id: MethodId) -> io::Result<ResolvedMethod> {
+    let camera = method.camera.clone();
+    let models = method.models.clone();
+    let verification = method.verification.clone();
+    let liveness = method.liveness.clone();
+    let development = method.development.clone();
 
-        if camera.enable_rgb == camera.enable_ir {
-            return Err(invalid(format!(
-                "method `{id}` must enable exactly one of camera.enable_rgb or camera.enable_ir"
-            )));
-        }
-        if !(0.0..=1.0).contains(&verification.match_threshold) {
-            return Err(invalid(format!(
-                "method `{id}` match_threshold={} (expected 0.0..=1.0)",
-                verification.match_threshold
-            )));
-        }
-        if liveness.min_laplacian_var < 0.0 || liveness.min_luma_std < 0.0 {
-            return Err(invalid(format!(
-                "method `{id}` liveness thresholds must be >= 0"
-            )));
-        }
-        let streaming = StreamingPolicy {
-            enroll: StreamLimits::new(
-                verification.capture.enroll.warmup_discard,
-                verification.capture.enroll.max_frames,
-            ),
-            verify: StreamLimits::new(
-                verification.capture.verify.warmup_discard,
-                verification.capture.verify.max_frames,
-            ),
-        };
-        let streaming = streaming
-            .validate()
-            .map_err(|e| invalid(format!("method `{id}` capture limits: {e}")))?;
-
-        Ok(ResolvedMethod {
-            id,
-            kind: MethodKind::Face,
-            camera,
-            models,
-            liveness,
-            development,
-            streaming,
-            match_threshold: verification.match_threshold,
-        })
+    if camera.enable_rgb == camera.enable_ir {
+        return Err(invalid(format!(
+            "method `{id}` must enable exactly one of camera.enable_rgb or camera.enable_ir"
+        )));
     }
+    if !(0.0..=1.0).contains(&verification.match_threshold) {
+        return Err(invalid(format!(
+            "method `{id}` match_threshold={} (expected 0.0..=1.0)",
+            verification.match_threshold
+        )));
+    }
+    if liveness.min_laplacian_var < 0.0 || liveness.min_luma_std < 0.0 {
+        return Err(invalid(format!(
+            "method `{id}` liveness thresholds must be >= 0"
+        )));
+    }
+    let streaming = StreamingPolicy {
+        enroll: StreamLimits::new(
+            verification.capture.enroll.warmup_discard,
+            verification.capture.enroll.max_frames,
+        ),
+        verify: StreamLimits::new(
+            verification.capture.verify.warmup_discard,
+            verification.capture.verify.max_frames,
+        ),
+    };
+    let streaming = streaming
+        .validate()
+        .map_err(|e| invalid(format!("method `{id}` capture limits: {e}")))?;
 
+    Ok(ResolvedMethod {
+        id,
+        kind: MethodKind::Face,
+        camera,
+        models,
+        liveness,
+        development,
+        streaming,
+        match_threshold: verification.match_threshold,
+    })
+}
+
+impl Config {
     /// Structural checks before wiring adapters (models probed here, devices in composition).
     pub fn validate(&self) -> io::Result<ResolvedAuth> {
         if self.ipc.socket_mode & 0o777 != self.ipc.socket_mode {
@@ -586,26 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn uses_mocks_detects_flags() {
-        let mut cfg = Config::default();
+    fn empty_config_has_no_methods() {
+        let cfg = Config::default();
         assert!(!cfg.uses_mocks());
-        cfg.camera.mock = true;
-        assert!(cfg.uses_mocks());
+        assert!(cfg.resolve_auth().is_err());
     }
 
     #[test]
-    fn legacy_yaml_resolves_one_face_method() {
-        let cfg: Config = serde_yaml::from_str(
-            "camera:\n  enable_rgb: true\n  enable_ir: false\n  rgb_index: 3\n",
-        )
-        .unwrap();
-        let resolved = cfg.resolve_auth().unwrap();
-        assert_eq!(resolved.default_method.as_str(), "face");
-        assert_eq!(resolved.methods.len(), 1);
-        assert_eq!(resolved.methods[0].id.as_str(), "face");
-        assert_eq!(resolved.methods[0].kind, MethodKind::Face);
-        assert!(resolved.methods[0].camera.enable_rgb);
-        assert_eq!(resolved.methods[0].camera.rgb_index, 3);
+    fn top_level_camera_is_rejected() {
+        let yaml = "camera:\n  enable_rgb: true\n  enable_ir: false\n";
+        assert!(serde_yaml::from_str::<Config>(yaml).is_err());
     }
 
     #[test]

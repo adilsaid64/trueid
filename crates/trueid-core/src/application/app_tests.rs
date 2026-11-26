@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::application::face::{FaceAuthenticator, FaceAuthenticatorDeps};
+use crate::application::face::{FaceAuthenticator, FaceAuthenticatorDeps, PipelineFingerprint};
 use crate::application::streaming::StreamingPolicy;
 use crate::domain::{
-    BoundingBox, Embedding, EnrollmentRecord, FaceDetection, Frame, MethodId, PipelineFingerprint,
-    PixelFormat, StreamModality,
+    BoundingBox, Embedding, EnrollmentRecord, FaceDetection, Frame, MethodId, PixelFormat,
+    StreamModality,
 };
 use crate::ports::{
     AlignError, BiometricAuthenticator, CaptureError, CaptureIntent, DetectError, EmbeddingMatcher,
@@ -97,13 +97,9 @@ impl BiometricAuthenticator for Scripted {
         _existing: Option<&EnrollmentRecord>,
         _intent: CaptureIntent,
         _progress: &dyn Progress,
-    ) -> Result<EnrollmentRecord, MethodError> {
+    ) -> Result<Vec<u8>, MethodError> {
         self.captures.fetch_add(1, Ordering::SeqCst);
-        Ok(EnrollmentRecord {
-            method_id: self.id.clone(),
-            pipeline_id: Some(self.pipeline_id.clone()),
-            payload: self.payload.clone(),
-        })
+        Ok(self.payload.clone())
     }
 
     fn verify(
@@ -307,7 +303,7 @@ fn pipeline_mismatch_refuses_verify_before_the_method_runs() {
         UserId(1),
         EnrollmentRecord {
             method_id: alpha.id().clone(),
-            pipeline_id: Some("other-pipeline".into()),
+            pipeline_id: "other-pipeline".into(),
             payload: b"alpha".to_vec(),
         },
     );
@@ -318,30 +314,6 @@ fn pipeline_mismatch_refuses_verify_before_the_method_runs() {
         .unwrap_err();
 
     assert_eq!(err.code(), "pipeline_mismatch");
-    assert_eq!(alpha.verifies.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn legacy_record_without_pipeline_requires_reenroll() {
-    let alpha = Arc::new(Scripted::new(
-        "alpha",
-        b"alpha".to_vec(),
-        HealthStatus::Healthy,
-    ));
-    let store = Arc::new(MemoryStore::empty());
-    store.insert(
-        UserId(1),
-        EnrollmentRecord {
-            method_id: alpha.id().clone(),
-            pipeline_id: None,
-            payload: b"alpha".to_vec(),
-        },
-    );
-    let app = app_with(vec![Arc::clone(&alpha)], alpha.id(), store);
-
-    let err = app.verify(&UserId(1)).unwrap_err();
-
-    assert_eq!(err.code(), "legacy_templates");
     assert_eq!(alpha.verifies.load(Ordering::SeqCst), 0);
 }
 
@@ -459,7 +431,7 @@ fn face_record(templates: Vec<Embedding>) -> EnrollmentRecord {
     let fingerprint = PipelineFingerprint::new("test:const", StreamModality::Rgb, dim);
     EnrollmentRecord {
         method_id: MethodId::face(),
-        pipeline_id: Some(fingerprint.token()),
+        pipeline_id: fingerprint.token(),
         payload: crate::application::face::encode_templates(&templates),
     }
 }
@@ -559,23 +531,7 @@ fn enroll_stores_template() {
     let templates = crate::application::face::decode_templates(&loaded.payload).unwrap();
     assert_eq!(templates, vec![emb]);
     let expected = PipelineFingerprint::new("test:const", StreamModality::Rgb, 3).token();
-    assert_eq!(loaded.pipeline_id.as_deref(), Some(expected.as_str()));
-}
-
-#[test]
-fn verify_rejects_legacy_templates_without_pipeline() {
-    let store = Arc::new(MemoryStore::empty());
-    store.insert(
-        UserId(9100),
-        EnrollmentRecord {
-            method_id: MethodId::face(),
-            pipeline_id: None,
-            payload: crate::application::face::encode_templates(&[Embedding::new(vec![1.0, 0.0])]),
-        },
-    );
-    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
-    let err = app.verify(&UserId(9100)).unwrap_err();
-    assert_eq!(err.code(), "legacy_templates");
+    assert_eq!(loaded.pipeline_id, expected);
 }
 
 #[test]
@@ -585,7 +541,7 @@ fn verify_rejects_pipeline_mismatch() {
         UserId(9101),
         EnrollmentRecord {
             method_id: MethodId::face(),
-            pipeline_id: Some("onnx:other.onnx\u{1e}rgb\u{1e}2".into()),
+            pipeline_id: "onnx:other.onnx\u{1e}rgb\u{1e}2".into(),
             payload: crate::application::face::encode_templates(&[Embedding::new(vec![1.0, 0.0])]),
         },
     );
