@@ -102,7 +102,7 @@ pub struct ModelsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct PathsConfig {
-    pub templates: String,
+    pub enrollments: String,
     pub runtime_dir: String,
     pub debug_aligned_faces: Option<String>,
     pub debug_v4l_frames: Option<String>,
@@ -124,10 +124,8 @@ pub struct CapturePolicyYaml {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
 pub struct StreamLimitsYaml {
     pub warmup_discard: u32,
-    /// Maximum frames to pull from the camera after warmup.
     pub max_frames: u32,
 }
 
@@ -137,12 +135,6 @@ impl StreamLimitsYaml {
             warmup_discard: limits.warmup_discard,
             max_frames: limits.max_frames,
         }
-    }
-}
-
-impl Default for StreamLimitsYaml {
-    fn default() -> Self {
-        Self::from_limits(StreamingPolicy::default().verify)
     }
 }
 
@@ -258,7 +250,7 @@ impl Default for ModelsConfig {
 impl Default for PathsConfig {
     fn default() -> Self {
         Self {
-            templates: "/var/lib/trueid/templates".to_string(),
+            enrollments: "/var/lib/trueid/enrollments".to_string(),
             runtime_dir: "/run/trueid".to_string(),
             debug_aligned_faces: None,
             debug_v4l_frames: None,
@@ -417,8 +409,8 @@ impl Config {
                 self.ipc.socket_mode
             )));
         }
-        if self.paths.templates.trim().is_empty() {
-            return Err(invalid("paths.templates is empty"));
+        if self.paths.enrollments.trim().is_empty() {
+            return Err(invalid("paths.enrollments is empty"));
         }
         if self.paths.runtime_dir.trim().is_empty() {
             return Err(invalid("paths.runtime_dir is empty"));

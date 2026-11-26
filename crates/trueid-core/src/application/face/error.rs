@@ -4,7 +4,6 @@ use crate::ports::{
     AlignError, CaptureError, DetectError, FaceEmbedError, LivenessError, MethodError, PoseError,
 };
 
-/// Failures inside the face strategy. Converted to [`MethodError`] at the boundary.
 #[derive(Debug, Error)]
 pub enum FaceError {
     #[error("no face passed the pipeline in this capture")]
@@ -14,7 +13,7 @@ pub enum FaceError {
     AggregationFailed,
 
     #[error(transparent)]
-    Capture(CaptureError),
+    Capture(#[from] CaptureError),
 
     #[error(transparent)]
     Detect(#[from] DetectError),
@@ -30,12 +29,6 @@ pub enum FaceError {
 
     #[error(transparent)]
     Embed(#[from] FaceEmbedError),
-}
-
-impl From<CaptureError> for FaceError {
-    fn from(err: CaptureError) -> Self {
-        Self::Capture(err)
-    }
 }
 
 impl FaceError {
@@ -56,7 +49,6 @@ impl FaceError {
     }
 
     pub fn into_method(self) -> MethodError {
-        let code = self.code();
-        MethodError::new(code, self.to_string())
+        MethodError::new(self.code(), self.to_string())
     }
 }

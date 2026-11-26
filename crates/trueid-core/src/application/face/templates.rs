@@ -1,9 +1,6 @@
-use crate::domain::{Embedding, StreamModality};
+use crate::domain::StreamModality;
 
-/// Identifies the capture and embed pipeline that produced a face template.
-///
-/// Verify and add-template refuse enrollments whose token does not match the
-/// live pipeline, so a model swap cannot silently change who matches.
+/// Capture + embed identity for a face enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineFingerprint {
     pub embedder_id: String,
@@ -24,7 +21,6 @@ impl PipelineFingerprint {
         }
     }
 
-    /// Opaque token stored on an enrollment. Equality is the compatibility check.
     pub fn token(&self) -> String {
         format!(
             "{}\u{1e}{}\u{1e}{}",
@@ -35,34 +31,20 @@ impl PipelineFingerprint {
     }
 }
 
-/// Embeddings captured for one face enrollment.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TemplateBundle {
-    pub pipeline: PipelineFingerprint,
-    pub templates: Vec<Embedding>,
-}
-
-impl TemplateBundle {
-    pub fn new(pipeline: PipelineFingerprint) -> Self {
-        Self {
-            pipeline,
-            templates: Vec::new(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn compatible_requires_all_fields() {
+    fn token_includes_model_modality_and_dim() {
         let a = PipelineFingerprint::new("onnx:a", StreamModality::Rgb, 512);
-        let b = PipelineFingerprint::new("onnx:a", StreamModality::Rgb, 512);
-        let different_model = PipelineFingerprint::new("onnx:b", StreamModality::Rgb, 512);
-        let different_modality = PipelineFingerprint::new("onnx:a", StreamModality::Ir, 512);
-        assert_eq!(a.token(), b.token());
-        assert_ne!(a.token(), different_model.token());
-        assert_ne!(a.token(), different_modality.token());
+        let same = PipelineFingerprint::new("onnx:a", StreamModality::Rgb, 512);
+        let other_model = PipelineFingerprint::new("onnx:b", StreamModality::Rgb, 512);
+        let other_modality = PipelineFingerprint::new("onnx:a", StreamModality::Ir, 512);
+        let other_dim = PipelineFingerprint::new("onnx:a", StreamModality::Rgb, 256);
+        assert_eq!(a.token(), same.token());
+        assert_ne!(a.token(), other_model.token());
+        assert_ne!(a.token(), other_modality.token());
+        assert_ne!(a.token(), other_dim.token());
     }
 }

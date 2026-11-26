@@ -11,9 +11,7 @@ use std::time::Duration;
 
 pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
-/// Client read timeout waiting for the daemon reply. Enroll/verify/add-template can take tens
-/// of seconds (camera + ML); a short timeout surfaces as `Resource temporarily unavailable` (EAGAIN)
-/// on Linux when the read times out.
+/// Client read timeout waiting for the daemon reply. Enroll/verify/append can take tens of seconds.
 pub const IPC_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const DEFAULT_SOCKET_PATH: &str = "/run/trueid/trueid.sock";
@@ -42,8 +40,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
     },
-    /// Append a sample for a method the user is already enrolled in.
-    AddTemplate {
+    Append {
         uid: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
@@ -56,7 +53,7 @@ impl Request {
             Request::Ping => "ping",
             Request::Verify { .. } => "verify",
             Request::Enroll { .. } => "enroll",
-            Request::AddTemplate { .. } => "add_template",
+            Request::Append { .. } => "append",
         }
     }
 
@@ -65,7 +62,7 @@ impl Request {
             Request::Ping => None,
             Request::Verify { uid, .. }
             | Request::Enroll { uid, .. }
-            | Request::AddTemplate { uid, .. } => Some(*uid),
+            | Request::Append { uid, .. } => Some(*uid),
         }
     }
 }
@@ -141,11 +138,10 @@ pub enum Response {
         accepted: bool,
     },
     EnrollOk,
-    AddTemplateOk,
+    AppendOk,
     Error {
         code: ErrorCode,
         message: String,
-        /// Method-defined code when `code` is [`ErrorCode::SampleRejected`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
@@ -235,12 +231,12 @@ mod tests {
             "enroll"
         );
         assert_eq!(
-            Request::AddTemplate {
+            Request::Append {
                 uid: 1,
                 method: None
             }
             .op_name(),
-            "add_template"
+            "append"
         );
     }
 

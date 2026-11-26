@@ -40,7 +40,7 @@ Real camera: set the face method's `models.face_embedding` and `models.face_dete
 
 `paths.debug_v4l_frames`: decoded frames as PNGs under `rgb/…` or `ir/…` per streaming session.
 
-`verification.capture` on a face method: `warmup_discard` frames are discarded, then at most `max_frames` frames are pulled per enroll, verify, and add-template.
+`verification.capture` on a face method: `warmup_discard` frames are discarded, then at most `max_frames` frames are pulled per enroll, verify, and append.
 
 ## CLI
 
@@ -52,7 +52,7 @@ TRUEID_SOCKET=/tmp/trueid.sock cargo run -p trueid-ctl -- enroll
 TRUEID_SOCKET=/tmp/trueid.sock cargo run -p trueid-ctl -- verify
 ```
 
-IPC protocol v3 streams `progress` lines before the final result. Errors carry a stable `code` (`busy`, `no_enrollment`, …).
+IPC protocol v4 streams `progress` lines before the final result. Errors carry a stable `code` (`busy`, `no_enrollment`, `sample_rejected`, …).
 
 ## Logging
 

@@ -1,8 +1,4 @@
-//! Composition root: config → outbound adapters → [`TrueIdApp`].
-//!
-//! Core never reads YAML or constructs V4L/ONNX types. This module is the only
-//! place that chooses which strategy and which outbound impl to inject.
-//! A new biometric is a new [`MethodKind`] arm here.
+//! Composition root: config → adapters → [`TrueIdApp`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,8 +16,8 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
     cfg.refuse_mocks_unless_allowed()?;
     let resolved = cfg.validate()?;
 
-    let template_store = Arc::new(
-        outbound::FileTemplateStore::open(&cfg.paths.templates)
+    let enrollment_store = Arc::new(
+        outbound::FileEnrollmentStore::open(&cfg.paths.enrollments)
             .map_err(|e| std::io::Error::other(e.to_string()))?,
     );
 
@@ -37,7 +33,7 @@ pub fn build(cfg: &Config) -> std::io::Result<Arc<TrueIdApp>> {
     let app = TrueIdApp::new(TrueIdAppDeps {
         methods,
         default_method: resolved.default_method,
-        template_store,
+        enrollment_store,
     })
     .map_err(|e| std::io::Error::other(e.to_string()))?;
 

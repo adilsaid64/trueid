@@ -1,28 +1,24 @@
-//! Application service: choose a method, then enroll or verify.
-//!
-//! Driving adapters call these methods. They do not reach a camera, a model,
-//! or a method payload.
+//! Application service: resolve a method, then enroll / verify / append.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::domain::error::DomainError;
 use crate::domain::{EnrollmentRecord, MethodId, UserId};
-use crate::ports::{BiometricAuthenticator, CaptureIntent, HealthStatus, TemplateStore};
+use crate::ports::{BiometricAuthenticator, EnrollmentStore, HealthStatus, NoopProgress, Progress};
 
 use super::error::AppError;
-use super::progress::{NoopProgress, Progress};
 
 pub struct TrueIdAppDeps {
     pub methods: Vec<Arc<dyn BiometricAuthenticator>>,
     pub default_method: MethodId,
-    pub template_store: Arc<dyn TemplateStore>,
+    pub enrollment_store: Arc<dyn EnrollmentStore>,
 }
 
 pub struct TrueIdApp {
     methods: HashMap<MethodId, Arc<dyn BiometricAuthenticator>>,
     default_method: MethodId,
-    template_store: Arc<dyn TemplateStore>,
+    enrollment_store: Arc<dyn EnrollmentStore>,
 }
 
 impl TrueIdApp {
@@ -50,7 +46,7 @@ impl TrueIdApp {
         Ok(Self {
             methods,
             default_method: deps.default_method,
-            template_store: deps.template_store,
+            enrollment_store: deps.enrollment_store,
         })
     }
 
@@ -95,25 +91,27 @@ impl TrueIdApp {
         method: &dyn BiometricAuthenticator,
     ) -> Result<EnrollmentRecord, AppError> {
         let record = self
-            .template_store
+            .enrollment_store
             .load(user, method.id())?
-            .ok_or(DomainError::NoEnrolledTemplate)?;
+            .ok_or(DomainError::NoEnrollment)?;
         self.ensure_compatible(method, &record)?;
         Ok(record)
     }
 
-    fn store_capture(
+    fn save(
         &self,
         user: &UserId,
         method: &dyn BiometricAuthenticator,
         payload: Vec<u8>,
     ) -> Result<(), AppError> {
-        let record = EnrollmentRecord {
-            method_id: method.id().clone(),
-            pipeline_id: method.pipeline_id().to_string(),
-            payload,
-        };
-        self.template_store.save(user, &record)?;
+        self.enrollment_store.save(
+            user,
+            &EnrollmentRecord {
+                method_id: method.id().clone(),
+                pipeline_id: method.pipeline_id().to_string(),
+                payload,
+            },
+        )?;
         Ok(())
     }
 
@@ -156,37 +154,35 @@ impl TrueIdApp {
         let span = tracing::info_span!("enroll", uid = user.0, method = %method.id());
         let _g = span.enter();
         self.require_healthy(method.as_ref())?;
-        if self.template_store.load(user, method.id())?.is_some() {
+        if self.enrollment_store.load(user, method.id())?.is_some() {
             return Err(DomainError::AlreadyEnrolled.into());
         }
-        let captured = method
-            .capture(None, CaptureIntent::Create, progress)
+        let payload = method
+            .capture(None, progress)
             .map_err(AppError::from_method)?;
-        self.store_capture(user, method.as_ref(), captured)?;
-        tracing::info!(pipeline = method.pipeline_id(), "enroll: stored ok");
+        self.save(user, method.as_ref(), payload)?;
         Ok(())
     }
 
-    pub fn add_template(&self, user: &UserId) -> Result<(), AppError> {
-        self.add_template_with(user, None, &NoopProgress)
+    pub fn append(&self, user: &UserId) -> Result<(), AppError> {
+        self.append_with(user, None, &NoopProgress)
     }
 
-    pub fn add_template_with(
+    pub fn append_with(
         &self,
         user: &UserId,
         method: Option<&MethodId>,
         progress: &dyn Progress,
     ) -> Result<(), AppError> {
         let method = self.resolve(method)?;
-        let span = tracing::info_span!("add_template", uid = user.0, method = %method.id());
+        let span = tracing::info_span!("append", uid = user.0, method = %method.id());
         let _g = span.enter();
         self.require_healthy(method.as_ref())?;
         let existing = self.load_enrolled(user, method.as_ref())?;
-        let captured = method
-            .capture(Some(&existing), CaptureIntent::Append, progress)
+        let payload = method
+            .capture(Some(&existing), progress)
             .map_err(AppError::from_method)?;
-        self.store_capture(user, method.as_ref(), captured)?;
-        tracing::info!("add_template: stored ok");
+        self.save(user, method.as_ref(), payload)?;
         Ok(())
     }
 }

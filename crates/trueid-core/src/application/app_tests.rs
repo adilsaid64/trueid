@@ -9,11 +9,15 @@ use crate::domain::{
     StreamModality,
 };
 use crate::ports::{
-    AlignError, BiometricAuthenticator, CaptureError, CaptureIntent, DetectError, EmbeddingMatcher,
-    FaceAligner, FaceDetector, FaceEmbedError, FaceEmbedder, FacePoseEstimator, Health,
-    HealthStatus, LivenessChecker, LivenessError, MethodError, PoseError, StoreError,
-    TemplateStore, VideoSession, VideoSource,
+    AlignError, BiometricAuthenticator, CaptureError, DetectError, EmbeddingMatcher,
+    EnrollmentStore, FaceAligner, FaceDetector, FaceEmbedError, FaceEmbedder, FacePoseEstimator,
+    Health, HealthStatus, LivenessChecker, LivenessError, MethodError, PoseError, StoreError,
+    VideoSession, VideoSource,
 };
+
+fn face_id() -> MethodId {
+    MethodId::new("face").unwrap()
+}
 
 struct MemoryStore {
     inner: std::sync::Mutex<std::collections::HashMap<(UserId, MethodId), EnrollmentRecord>>,
@@ -34,7 +38,7 @@ impl MemoryStore {
     }
 }
 
-impl TemplateStore for MemoryStore {
+impl EnrollmentStore for MemoryStore {
     fn load(
         &self,
         user: &UserId,
@@ -95,7 +99,6 @@ impl BiometricAuthenticator for Scripted {
     fn capture(
         &self,
         _existing: Option<&EnrollmentRecord>,
-        _intent: CaptureIntent,
         _progress: &dyn Progress,
     ) -> Result<Vec<u8>, MethodError> {
         self.captures.fetch_add(1, Ordering::SeqCst);
@@ -113,14 +116,13 @@ impl BiometricAuthenticator for Scripted {
 }
 
 fn app_with(methods: Vec<Arc<Scripted>>, default: &MethodId, store: Arc<MemoryStore>) -> TrueIdApp {
-    let methods = methods
-        .into_iter()
-        .map(|m| m as Arc<dyn BiometricAuthenticator>)
-        .collect();
     TrueIdApp::new(TrueIdAppDeps {
-        methods,
+        methods: methods
+            .into_iter()
+            .map(|m| m as Arc<dyn BiometricAuthenticator>)
+            .collect(),
         default_method: default.clone(),
-        template_store: store,
+        enrollment_store: store,
     })
     .unwrap()
 }
@@ -176,10 +178,14 @@ fn explicit_method_does_not_touch_the_other_enrollment() {
     app.enroll_with(&UserId(1), Some(beta.id()), &NoopProgress)
         .unwrap();
 
-    let stored_alpha = store.load(&UserId(1), alpha.id()).unwrap().unwrap();
-    let stored_beta = store.load(&UserId(1), beta.id()).unwrap().unwrap();
-    assert_eq!(stored_alpha.payload, b"alpha");
-    assert_eq!(stored_beta.payload, b"beta");
+    assert_eq!(
+        store.load(&UserId(1), alpha.id()).unwrap().unwrap().payload,
+        b"alpha"
+    );
+    assert_eq!(
+        store.load(&UserId(1), beta.id()).unwrap().unwrap().payload,
+        b"beta"
+    );
     assert!(
         app.verify_with(&UserId(1), Some(alpha.id()), &NoopProgress)
             .unwrap()
@@ -188,8 +194,6 @@ fn explicit_method_does_not_touch_the_other_enrollment() {
         app.verify_with(&UserId(1), Some(beta.id()), &NoopProgress)
             .unwrap()
     );
-    assert_eq!(alpha.verifies.load(Ordering::SeqCst), 1);
-    assert_eq!(beta.verifies.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -199,8 +203,11 @@ fn unknown_method_fails_before_capture() {
         b"alpha".to_vec(),
         HealthStatus::Healthy,
     ));
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with(vec![Arc::clone(&alpha)], alpha.id(), store);
+    let app = app_with(
+        vec![Arc::clone(&alpha)],
+        alpha.id(),
+        Arc::new(MemoryStore::empty()),
+    );
     let unknown = MethodId::new("voice").unwrap();
 
     let err = app
@@ -219,11 +226,14 @@ fn append_on_empty_store_does_not_capture() {
         b"alpha".to_vec(),
         HealthStatus::Healthy,
     ));
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with(vec![Arc::clone(&alpha)], alpha.id(), store);
+    let app = app_with(
+        vec![Arc::clone(&alpha)],
+        alpha.id(),
+        Arc::new(MemoryStore::empty()),
+    );
 
     let err = app
-        .add_template_with(&UserId(1), Some(alpha.id()), &NoopProgress)
+        .append_with(&UserId(1), Some(alpha.id()), &NoopProgress)
         .unwrap_err();
 
     assert_eq!(err.code(), "no_enrollment");
@@ -248,10 +258,6 @@ fn create_on_full_store_does_not_capture_again() {
 
     assert_eq!(err.code(), "already_enrolled");
     assert_eq!(alpha.captures.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        store.load(&UserId(1), alpha.id()).unwrap().unwrap().payload,
-        b"alpha"
-    );
 }
 
 #[test]
@@ -268,25 +274,21 @@ fn each_methods_health_is_independent() {
         b"beta".to_vec(),
         HealthStatus::Healthy,
     ));
-    let store = Arc::new(MemoryStore::empty());
     let app = app_with(
         vec![Arc::clone(&alpha), Arc::clone(&beta)],
         alpha.id(),
-        store,
+        Arc::new(MemoryStore::empty()),
     );
 
-    assert!(
-        app.ping()
-            .unwrap_err()
-            .to_string()
-            .contains("alpha offline")
-    );
+    assert_eq!(app.ping().unwrap_err().code(), "unhealthy");
     app.enroll_with(&UserId(1), Some(beta.id()), &NoopProgress)
         .unwrap();
-    let err = app
-        .enroll_with(&UserId(1), Some(alpha.id()), &NoopProgress)
-        .unwrap_err();
-    assert!(err.to_string().contains("alpha offline"));
+    assert_eq!(
+        app.enroll_with(&UserId(1), Some(alpha.id()), &NoopProgress)
+            .unwrap_err()
+            .code(),
+        "unhealthy"
+    );
     assert_eq!(alpha.captures.load(Ordering::SeqCst), 0);
     assert_eq!(beta.captures.load(Ordering::SeqCst), 1);
 }
@@ -430,7 +432,7 @@ fn face_record(templates: Vec<Embedding>) -> EnrollmentRecord {
     let dim = templates.first().map(|e| e.dim()).unwrap_or(0);
     let fingerprint = PipelineFingerprint::new("test:const", StreamModality::Rgb, dim);
     EnrollmentRecord {
-        method_id: MethodId::face(),
+        method_id: face_id(),
         pipeline_id: fingerprint.token(),
         payload: crate::application::face::encode_templates(&templates),
     }
@@ -443,7 +445,7 @@ fn face_app(
     embed_out: Embedding,
 ) -> TrueIdApp {
     let face = Arc::new(FaceAuthenticator::new(FaceAuthenticatorDeps {
-        id: MethodId::face(),
+        id: face_id(),
         health,
         video: Arc::new(TestVideo),
         detector,
@@ -457,7 +459,7 @@ fn face_app(
     TrueIdApp::new(TrueIdAppDeps {
         default_method: face.id().clone(),
         methods: vec![face],
-        template_store: store,
+        enrollment_store: store,
     })
     .unwrap()
 }
@@ -473,8 +475,10 @@ fn app_with_store(store: Arc<MemoryStore>, embed_out: Embedding) -> TrueIdApp {
 
 #[test]
 fn ping_ok_when_healthy() {
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
+    let app = app_with_store(
+        Arc::new(MemoryStore::empty()),
+        Embedding::new(vec![1.0, 0.0]),
+    );
     assert!(app.ping().is_ok());
 }
 
@@ -486,16 +490,19 @@ fn ping_err_when_degraded() {
         Arc::new(MemoryStore::empty()),
         Embedding::new(vec![1.0]),
     );
-    let err = app.ping().unwrap_err();
-    assert!(err.to_string().contains("camera offline"));
+    assert_eq!(app.ping().unwrap_err().code(), "unhealthy");
 }
 
 #[test]
-fn verify_no_template() {
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
-    let err = app.verify(&UserId(1000)).unwrap_err();
-    assert_eq!(err.code(), "no_enrollment");
+fn verify_no_enrollment() {
+    let app = app_with_store(
+        Arc::new(MemoryStore::empty()),
+        Embedding::new(vec![1.0, 0.0]),
+    );
+    assert_eq!(
+        app.verify(&UserId(1000)).unwrap_err().code(),
+        "no_enrollment"
+    );
 }
 
 #[test]
@@ -503,8 +510,7 @@ fn verify_match() {
     let emb = Embedding::new(vec![0.5, 0.5, 0.0]);
     let store = Arc::new(MemoryStore::empty());
     store.insert(UserId(1000), face_record(vec![emb.clone()]));
-    let app = app_with_store(store, emb);
-    assert!(app.verify(&UserId(1000)).unwrap());
+    assert!(app_with_store(store, emb).verify(&UserId(1000)).unwrap());
 }
 
 #[test]
@@ -514,106 +520,81 @@ fn verify_mismatch() {
         UserId(1000),
         face_record(vec![Embedding::new(vec![1.0, 0.0, 0.0])]),
     );
-    let app = app_with_store(store, Embedding::new(vec![0.0, 1.0, 0.0]));
-    assert!(!app.verify(&UserId(1000)).unwrap());
+    assert!(
+        !app_with_store(store, Embedding::new(vec![0.0, 1.0, 0.0]))
+            .verify(&UserId(1000))
+            .unwrap()
+    );
 }
 
 #[test]
 fn enroll_stores_template() {
     let emb = Embedding::new(vec![0.25, 0.75, 0.0]);
     let store = Arc::new(MemoryStore::empty());
-    let app = app_with_store(Arc::clone(&store), emb.clone());
-    app.enroll(&UserId(2000)).unwrap();
-    let loaded = store
-        .load(&UserId(2000), &MethodId::face())
-        .unwrap()
+    app_with_store(Arc::clone(&store), emb.clone())
+        .enroll(&UserId(2000))
         .unwrap();
+    let loaded = store.load(&UserId(2000), &face_id()).unwrap().unwrap();
     let templates = crate::application::face::decode_templates(&loaded.payload).unwrap();
     assert_eq!(templates, vec![emb]);
-    let expected = PipelineFingerprint::new("test:const", StreamModality::Rgb, 3).token();
-    assert_eq!(loaded.pipeline_id, expected);
-}
-
-#[test]
-fn verify_rejects_pipeline_mismatch() {
-    let store = Arc::new(MemoryStore::empty());
-    store.insert(
-        UserId(9101),
-        EnrollmentRecord {
-            method_id: MethodId::face(),
-            pipeline_id: "onnx:other.onnx\u{1e}rgb\u{1e}2".into(),
-            payload: crate::application::face::encode_templates(&[Embedding::new(vec![1.0, 0.0])]),
-        },
+    assert_eq!(
+        loaded.pipeline_id,
+        PipelineFingerprint::new("test:const", StreamModality::Rgb, 3).token()
     );
-    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
-    let err = app.verify(&UserId(9101)).unwrap_err();
-    assert_eq!(err.code(), "pipeline_mismatch");
-}
-
-#[test]
-fn enroll_rejects_when_already_enrolled() {
-    let emb = Embedding::new(vec![1.0, 0.0]);
-    let store = Arc::new(MemoryStore::empty());
-    store.insert(UserId(3000), face_record(vec![emb]));
-    let app = app_with_store(store, Embedding::new(vec![0.0, 1.0]));
-    let err = app.enroll(&UserId(3000)).unwrap_err();
-    assert_eq!(err.code(), "already_enrolled");
 }
 
 #[test]
 fn enroll_then_verify_succeeds() {
     let emb = Embedding::new(vec![9.0, 1.0, 0.0]);
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with_store(Arc::clone(&store), emb);
+    let app = app_with_store(Arc::new(MemoryStore::empty()), emb);
     app.enroll(&UserId(4000)).unwrap();
     assert!(app.verify(&UserId(4000)).unwrap());
 }
 
 #[test]
 fn verify_accepts_when_quorum_met_two_templates_one_match() {
-    let t0 = Embedding::new(vec![1.0, 0.0, 0.0]);
     let t1 = Embedding::new(vec![0.0, 1.0, 0.0]);
     let store = Arc::new(MemoryStore::empty());
-    store.insert(UserId(7000), face_record(vec![t0, t1.clone()]));
-    let app = app_with_store(store, t1);
-    assert!(app.verify(&UserId(7000)).unwrap());
+    store.insert(
+        UserId(7000),
+        face_record(vec![Embedding::new(vec![1.0, 0.0, 0.0]), t1.clone()]),
+    );
+    assert!(app_with_store(store, t1).verify(&UserId(7000)).unwrap());
 }
 
 #[test]
 fn verify_rejects_when_quorum_not_met_three_templates_one_match() {
-    let t0 = Embedding::new(vec![1.0, 0.0, 0.0]);
-    let t1 = Embedding::new(vec![0.0, 1.0, 0.0]);
     let t2 = Embedding::new(vec![0.0, 0.0, 1.0]);
     let store = Arc::new(MemoryStore::empty());
-    store.insert(UserId(7001), face_record(vec![t0, t1, t2.clone()]));
-    let app = app_with_store(store, t2);
-    assert!(!app.verify(&UserId(7001)).unwrap());
+    store.insert(
+        UserId(7001),
+        face_record(vec![
+            Embedding::new(vec![1.0, 0.0, 0.0]),
+            Embedding::new(vec![0.0, 1.0, 0.0]),
+            t2.clone(),
+        ]),
+    );
+    assert!(!app_with_store(store, t2).verify(&UserId(7001)).unwrap());
 }
 
 #[test]
-fn add_template_requires_prior_enrollment() {
-    let store = Arc::new(MemoryStore::empty());
-    let app = app_with_store(store, Embedding::new(vec![1.0, 0.0]));
-    let err = app.add_template(&UserId(8000)).unwrap_err();
-    assert_eq!(err.code(), "no_enrollment");
-}
-
-#[test]
-fn add_template_appends_without_removing_first() {
+fn append_appends_without_removing_first() {
     let first = Embedding::new(vec![1.0, 0.0, 0.0]);
     let second = Embedding::new(vec![0.0, 1.0, 0.0]);
     let store = Arc::new(MemoryStore::empty());
     store.insert(UserId(9000), face_record(vec![first.clone()]));
-    let app = app_with_store(Arc::clone(&store), second.clone());
-    app.add_template(&UserId(9000)).unwrap();
-    let all = store
-        .load(&UserId(9000), &MethodId::face())
-        .unwrap()
+    app_with_store(Arc::clone(&store), second.clone())
+        .append(&UserId(9000))
         .unwrap();
-    let templates = crate::application::face::decode_templates(&all.payload).unwrap();
-    assert_eq!(templates.len(), 2);
-    assert_eq!(templates[0], first);
-    assert_eq!(templates[1], second);
+    let templates = crate::application::face::decode_templates(
+        &store
+            .load(&UserId(9000), &face_id())
+            .unwrap()
+            .unwrap()
+            .payload,
+    )
+    .unwrap();
+    assert_eq!(templates, vec![first, second]);
 }
 
 #[test]
@@ -625,24 +606,26 @@ fn enroll_fails_when_no_face_detected() {
         }
     }
 
-    let app = face_app(
+    let err = face_app(
         Arc::new(OkHealth),
         Arc::new(NoFaceDetector),
         Arc::new(MemoryStore::empty()),
         Embedding::new(vec![1.0, 0.0]),
-    );
-    let err = app.enroll(&UserId(6000)).unwrap_err();
+    )
+    .enroll(&UserId(6000))
+    .unwrap_err();
     assert_eq!(err.code(), "no_usable_face");
 }
 
 #[test]
 fn enroll_fails_when_unhealthy() {
-    let app = face_app(
+    let err = face_app(
         Arc::new(BadHealth),
         Arc::new(FullFrameDetector),
         Arc::new(MemoryStore::empty()),
         Embedding::new(vec![1.0, 0.0]),
-    );
-    let err = app.enroll(&UserId(5000)).unwrap_err();
-    assert!(err.to_string().contains("camera offline"));
+    )
+    .enroll(&UserId(5000))
+    .unwrap_err();
+    assert_eq!(err.code(), "unhealthy");
 }

@@ -1,4 +1,4 @@
-//! Driving adapter: CLI that talks to the daemon over `trueid-ipc`.
+//! CLI that talks to the daemon over `trueid-ipc`.
 
 use clap::{Parser, Subcommand};
 use trueid_ipc::{ErrorCode, Request, Response, RpcOutcome, send_request};
@@ -25,27 +25,21 @@ struct Cli {
 enum Commands {
     Ping,
     Verify {
-        /// Linux uid whose template to check (default: your uid, same as `id -u`)
         #[arg(long)]
         uid: Option<u32>,
-        /// Authentication method (default: the daemon's configured default)
         #[arg(long)]
         method: Option<String>,
     },
     Enroll {
-        /// Linux uid to enroll (default: your uid, same as `id -u`)
         #[arg(long)]
         uid: Option<u32>,
-        /// Authentication method (default: the daemon's configured default)
         #[arg(long)]
         method: Option<String>,
     },
-    /// Append a sample for a method the user is already enrolled in.
-    AddTemplate {
-        /// Linux uid (default: your uid, same as `id -u`)
+    /// Append another sample for an already enrolled method.
+    Append {
         #[arg(long)]
         uid: Option<u32>,
-        /// Authentication method (default: the daemon's configured default)
         #[arg(long)]
         method: Option<String>,
     },
@@ -129,11 +123,11 @@ fn main() {
                 _ => unexpected("enroll"),
             }
         }
-        Some(Commands::AddTemplate { uid, method }) => {
+        Some(Commands::Append { uid, method }) => {
             let uid = uid_or_current(uid);
-            match rpc(Request::AddTemplate { uid, method }).response {
-                Response::AddTemplateOk => println!("added template (uid {uid})"),
-                _ => unexpected("add-template"),
+            match rpc(Request::Append { uid, method }).response {
+                Response::AppendOk => println!("appended (uid {uid})"),
+                _ => unexpected("append"),
             }
         }
         Some(Commands::GetModels) => {

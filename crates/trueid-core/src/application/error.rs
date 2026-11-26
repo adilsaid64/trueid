@@ -20,7 +20,6 @@ pub enum AppError {
     #[error(transparent)]
     Store(#[from] StoreError),
 
-    /// Failure reported by the selected method. `code` is defined by that method.
     #[error("{message}")]
     Method { code: &'static str, message: String },
 }
@@ -36,10 +35,9 @@ impl AppError {
         }
     }
 
-    /// Stable machine-readable code. Method-specific codes pass through [`Self::Method`].
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Domain(DomainError::NoEnrolledTemplate) => "no_enrollment",
+            Self::Domain(DomainError::NoEnrollment) => "no_enrollment",
             Self::Domain(DomainError::AlreadyEnrolled) => "already_enrolled",
             Self::Domain(DomainError::PipelineMismatch(_)) => "pipeline_mismatch",
             Self::Domain(DomainError::UnknownMethod(_)) => "unknown_method",

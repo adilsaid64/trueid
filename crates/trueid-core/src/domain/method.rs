@@ -2,10 +2,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-/// Name of one configured authentication strategy (`face`, `face-ir`, `voice`).
-///
-/// The string is also a single path segment in the template store, so it is
-/// restricted to a short ASCII token.
+/// Named authentication method (`face`, `face-ir`, `voice`). Also a path segment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodId(String);
 
@@ -30,11 +27,6 @@ impl MethodId {
             return Err(MethodIdError);
         }
         Ok(Self(s.to_string()))
-    }
-
-    /// Method id used when reading enrollments written before named methods.
-    pub fn face() -> Self {
-        Self("face".to_string())
     }
 
     pub fn as_str(&self) -> &str {

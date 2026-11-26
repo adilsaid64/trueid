@@ -4,19 +4,6 @@ use crate::domain::{EnrollmentRecord, MethodId};
 use crate::ports::health::HealthStatus;
 use crate::ports::progress::Progress;
 
-/// How a capture relates to an enrollment that may already exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureIntent {
-    /// First enrollment. The application calls this only when no record is stored.
-    Create,
-    /// Add another sample. The application calls this only with a compatible record.
-    Append,
-}
-
-/// Failure raised by one [`BiometricAuthenticator`].
-///
-/// `code` is a stable string the IPC layer maps. The application forwards it
-/// and does not grow a variant per biometric.
 #[derive(Debug, Error)]
 #[error("{message}")]
 pub struct MethodError {
@@ -37,10 +24,7 @@ impl MethodError {
     }
 }
 
-/// One named biometric strategy.
-///
-/// The application picks an implementation, then calls capture or verify.
-/// Matching policy and sample types stay inside the implementation.
+/// One named biometric strategy. Sample types and match policy stay inside the impl.
 pub trait BiometricAuthenticator: Send + Sync {
     fn id(&self) -> &MethodId;
 
@@ -49,11 +33,11 @@ pub trait BiometricAuthenticator: Send + Sync {
 
     fn health(&self) -> HealthStatus;
 
-    /// Returns the method-private payload. The application stamps method id and pipeline id.
+    /// Capture a new sample. `existing` is `Some` when appending to an enrollment.
+    /// Returns the method-private payload; the app stamps method and pipeline ids.
     fn capture(
         &self,
         existing: Option<&EnrollmentRecord>,
-        intent: CaptureIntent,
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, MethodError>;
 

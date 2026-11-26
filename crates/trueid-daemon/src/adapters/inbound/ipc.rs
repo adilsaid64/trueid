@@ -203,9 +203,7 @@ fn authorize(peer: PeerCred, request: &Request) -> Result<(), Response> {
     }
     match request {
         Request::Ping => Ok(()),
-        Request::Verify { uid, .. }
-        | Request::Enroll { uid, .. }
-        | Request::AddTemplate { uid, .. } => {
+        Request::Verify { uid, .. } | Request::Enroll { uid, .. } | Request::Append { uid, .. } => {
             if peer.uid == *uid {
                 Ok(())
             } else {
@@ -334,6 +332,16 @@ fn parse_method(method: Option<String>) -> Result<Option<MethodId>, Response> {
     })
 }
 
+fn with_method(
+    method: Option<String>,
+    then: impl FnOnce(Option<MethodId>) -> Response,
+) -> Response {
+    match parse_method(method) {
+        Ok(method) => then(method),
+        Err(response) => response,
+    }
+}
+
 fn dispatch(app: &TrueIdApp, request: Request, progress: &dyn Progress) -> Response {
     match request {
         Request::Ping => match app.ping() {
@@ -342,35 +350,23 @@ fn dispatch(app: &TrueIdApp, request: Request, progress: &dyn Progress) -> Respo
             },
             Err(e) => map_app_error(e),
         },
-        Request::Verify { uid, method } => {
-            let method = match parse_method(method) {
-                Ok(method) => method,
-                Err(response) => return response,
-            };
+        Request::Verify { uid, method } => with_method(method, |method| {
             match app.verify_with(&UserId(uid), method.as_ref(), progress) {
                 Ok(accepted) => Response::VerifyResult { accepted },
                 Err(e) => map_app_error(e),
             }
-        }
-        Request::Enroll { uid, method } => {
-            let method = match parse_method(method) {
-                Ok(method) => method,
-                Err(response) => return response,
-            };
+        }),
+        Request::Enroll { uid, method } => with_method(method, |method| {
             match app.enroll_with(&UserId(uid), method.as_ref(), progress) {
                 Ok(()) => Response::EnrollOk,
                 Err(e) => map_app_error(e),
             }
-        }
-        Request::AddTemplate { uid, method } => {
-            let method = match parse_method(method) {
-                Ok(method) => method,
-                Err(response) => return response,
-            };
-            match app.add_template_with(&UserId(uid), method.as_ref(), progress) {
-                Ok(()) => Response::AddTemplateOk,
+        }),
+        Request::Append { uid, method } => with_method(method, |method| {
+            match app.append_with(&UserId(uid), method.as_ref(), progress) {
+                Ok(()) => Response::AppendOk,
                 Err(e) => map_app_error(e),
             }
-        }
+        }),
     }
 }

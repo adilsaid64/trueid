@@ -3,12 +3,12 @@ use thiserror::Error;
 use crate::domain::{EnrollmentRecord, MethodId, UserId};
 
 #[derive(Debug, Error)]
+#[error("{0}")]
 pub enum StoreError {
-    #[error("{0}")]
     Failed(String),
 }
 
-pub trait TemplateStore: Send + Sync {
+pub trait EnrollmentStore: Send + Sync {
     fn load(
         &self,
         user: &UserId,

@@ -6,8 +6,8 @@ Hexagonal (ports and adapters). The folder tree is the pattern.
 crates/
   trueid-core/src/                 hexagon interior
     domain/                        users, frames, faces, embeddings
-    application/                   enroll, verify, add_template (inbound port)
-    ports/                         outbound traits (camera, detect, store, …)
+    application/                   TrueIdApp + face strategy
+    ports/                         BiometricAuthenticator, EnrollmentStore, …
 
   trueid-daemon/src/
     main.rs                        load config, build app, serve IPC
@@ -50,28 +50,17 @@ Driving adapters call `TrueIdApp` methods. They never construct V4L or ONNX type
 
 ## Verify flow
 
-1. **VideoSource** — open a streaming session (`open_session`) on the configured modality (RGB **or** IR).
-2. **Stream** — pull frames with `next_frame()` until capture limits are reached (warmup discard + max frames).
-3. **Pipeline** — detect → align → liveness → embed per frame → probe embeddings.
-4. **Match** — compare probe embeddings against stored templates (quorum-style decision over the stream).
-5. Return result.
-
-One operation (`enroll` / `verify` / `add_template`) opens one session. Exactly one modality per deployment: RGB **or** IR (no fusion).
+1. Resolve method (request or daemon default).
+2. Load that method's `EnrollmentRecord` and check the pipeline token.
+3. Call `BiometricAuthenticator::verify`. Face runs detect → align → pose → liveness → embed, then quorum match.
+4. Return accepted / rejected.
 
 ```mermaid
 sequenceDiagram
     Client->>IPC: verify
-    IPC->>App: verify()
-
-    App->>VideoSource: open_session()
-    VideoSource-->>App: VideoSession
-
+    IPC->>App: verify_with(method)
     App->>Store: load EnrollmentRecord
-    loop up to max_frames (after warmup_discard)
-        App->>VideoSession: next_frame()
-        VideoSession-->>App: Frame
-        App->>App: pipeline frame → probe embedding
-    end
-    App->>App: decide via quorum matching over probes vs templates
+    App->>Method: verify(record)
+    Method-->>App: accepted
     App-->>IPC: result
 ```

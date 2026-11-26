@@ -1,8 +1,4 @@
-//! Hexagon interior: domain types, outbound ports, and application services.
-//!
-//! This crate has no camera, ONNX, filesystem, or YAML dependencies.
-//! The daemon injects outbound adapters and biometric methods via [`TrueIdAppDeps`].
-//! Driving adapters (CLI, PAM, Unix IPC) call [`TrueIdApp`] methods.
+//! Domain, ports, and application services. No camera, ONNX, filesystem, or YAML.
 
 pub mod application;
 pub mod domain;
@@ -11,7 +7,6 @@ pub mod ports;
 pub use application::app::{TrueIdApp, TrueIdAppDeps};
 pub use application::error::AppError;
 pub use application::face::{FaceAuthenticator, FaceAuthenticatorDeps};
-pub use application::progress::{NoopProgress, Progress};
 pub use application::streaming::{StreamLimits, StreamingPolicy};
 pub use domain::error::DomainError;
 pub use domain::{
@@ -20,8 +15,8 @@ pub use domain::{
     StreamModality, UserId,
 };
 pub use ports::{
-    AlignError, BiometricAuthenticator, CaptureError, CaptureIntent, DetectError, EmbeddingMatcher,
-    FaceAligner, FaceDetector, FaceEmbedError, FaceEmbedder, FacePoseEstimator, Health,
-    HealthStatus, LivenessChecker, LivenessError, MethodError, PoseError, StoreError,
-    TemplateStore, VideoSession, VideoSource,
+    AlignError, BiometricAuthenticator, CaptureError, DetectError, EmbeddingMatcher,
+    EnrollmentStore, FaceAligner, FaceDetector, FaceEmbedError, FaceEmbedder, FacePoseEstimator,
+    Health, HealthStatus, LivenessChecker, LivenessError, MethodError, NoopProgress, PoseError,
+    Progress, StoreError, VideoSession, VideoSource,
 };

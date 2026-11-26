@@ -1,6 +1,4 @@
-//! Domain types: users, methods, frames, faces, embeddings, enrollments.
-//!
-//! No I/O. No ports. Application and adapters both depend on these.
+//! Domain types. No I/O. No ports.
 
 pub mod embedding;
 pub mod enrollment;

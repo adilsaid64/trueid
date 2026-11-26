@@ -9,14 +9,14 @@ Project is still a work in progress and open to contributions :)
 ## How it works (current behavior)
 
 - **trueid-daemon** opens a **streaming session** on the configured camera (`VideoSource::open_session`), pulls frames with `next_frame`, and runs detect → align → liveness → embed per frame until limits in config are reached.
-- **Templates** are stored as a single list of embeddings per user (JSON on disk under `paths.templates`).
-- **Verify** compares probe embeddings against enrolled templates (quorum-style matching over the stream). There is **no** separate RGB/IR fusion; use one stream type per deployment.
+- **Enrollments** are opaque per-method payloads on disk under `paths.enrollments`.
+- **Verify** runs the selected method against that method's enrollment. RGB and IR are capture settings of a face method, not separate biometrics.
 
 ## Features I want to add next
 
 - Learned face anti-spoof (FAS) model; current liveness is a texture/contrast quality gate.
 
-- Extend the CLI tool: delete templates, edit config, etc.
+- Extend the CLI tool: delete enrollments, edit config, etc.
 
 - Storing embeddings as encrypted files rather than raw JSON.
 
@@ -28,9 +28,9 @@ Hexagonal layout: [architecture](docs/architecture.md).
 
 | Component | Role | Responsibilities |
 | --------- | ---- | ---------------- |
-| **trueid-core** | Hexagon interior | Domain types, outbound ports, `TrueIdApp` (enroll / verify / add-template) |
+| **trueid-core** | Hexagon interior | Domain types, outbound ports, `TrueIdApp` (enroll / verify / append) |
 | **trueid-daemon** | Composition + adapters | Wires outbound impls, serves inbound Unix IPC |
-| **trueid-ctl** | Inbound adapter | CLI: enroll, verify, add-template, `get-models`, ping |
+| **trueid-ctl** | Inbound adapter | CLI: enroll, verify, append, `get-models`, ping |
 | **trueid-pam** | Inbound adapter | PAM login / `sudo` |
 | **trueid-ipc** | Protocol | JSON-lines DTOs shared by CLI, PAM, and the daemon |
 
@@ -106,7 +106,7 @@ Important keys:
 
 - **Methods:** `auth.default` and `auth.methods`. A face method sets `camera.enable_rgb` / `camera.enable_ir` (exactly one), indexes, and resolution. `camera.mock` and `development.*` require `TRUEID_ALLOW_MOCKS=1` or the daemon refuses to start.
 - **IPC:** `ipc.socket_path` (overridable with `TRUEID_SOCKET`), `ipc.socket_mode` (default `0660`). Clients are authorized via `SO_PEERCRED` (root → any uid; others → self only).
-- **Paths:** `paths.templates` and `paths.runtime_dir` (instance lock + socket parent).
+- **Paths:** `paths.enrollments` and `paths.runtime_dir` (instance lock + socket parent).
 - **Verification:** each face method has `verification.match_threshold` and `verification.capture` with `warmup_discard` plus `max_frames` for enroll and verify.
 
 Enroll/verify can take **tens of seconds** (camera + models). The CLI waits up to the IPC read timeout (see `trueid_ipc::IPC_READ_TIMEOUT`) and prints progress lines.
@@ -127,10 +127,10 @@ sudo trueid-ctl enroll --uid 1000
 sudo trueid-ctl verify --uid 1000
 ```
 
-### 5. Add more templates
+### 5. Append another sample
 
 ```bash
-sudo trueid-ctl add-template --uid 1000
+sudo trueid-ctl append --uid 1000
 ```
 
 ## PAM integration

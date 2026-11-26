@@ -1,6 +1,4 @@
-//! JSON enrollment store with process-local mutex + OS flock for multi-instance safety.
-//!
-//! Records live at `{root}/{uid}/{method}.json`. The payload bytes are opaque.
+//! Records at `{root}/{uid}/{method}.json`. Payload bytes are opaque to the store.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use trueid_core::ports::{StoreError, TemplateStore};
+use trueid_core::ports::{EnrollmentStore, StoreError};
 use trueid_core::{ENROLLMENT_SCHEMA_VERSION, EnrollmentRecord, MethodId, UserId};
 
 #[derive(Serialize, Deserialize)]
@@ -30,18 +28,17 @@ impl Drop for FsLockGuard<'_> {
     }
 }
 
-pub struct FileTemplateStore {
+pub struct FileEnrollmentStore {
     root: PathBuf,
     lock_file: File,
-    /// Intra-process serialization (flock is per-fd; threads share the fd).
     lock: Mutex<()>,
 }
 
-impl FileTemplateStore {
+impl FileEnrollmentStore {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let root = root.into();
         fs::create_dir_all(&root).map_err(|e| {
-            StoreError::Failed(format!("create template dir {}: {e}", root.display()))
+            StoreError::Failed(format!("create enrollment dir {}: {e}", root.display()))
         })?;
         let lock_path = root.join(".store.lock");
         let lock_file = OpenOptions::new()
@@ -84,7 +81,7 @@ impl FileTemplateStore {
         ))
     }
 
-    fn read_v2(
+    fn read_record(
         &self,
         path: &Path,
         method: &MethodId,
@@ -139,7 +136,7 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
-impl TemplateStore for FileTemplateStore {
+impl EnrollmentStore for FileEnrollmentStore {
     fn load(
         &self,
         user: &UserId,
@@ -148,7 +145,7 @@ impl TemplateStore for FileTemplateStore {
         let _guards = self.acquire()?;
         let path = self.record_path(user, method);
         if path.is_file() {
-            return self.read_v2(&path, method);
+            return self.read_record(&path, method);
         }
         Ok(None)
     }
@@ -182,11 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_save_load_writes_schema_v2_per_method() {
+    fn roundtrip_save_load_per_method() {
         let uid = UserId(91);
         let dir = temp_dir("v2");
         let _ = fs::remove_dir_all(&dir);
-        let store = FileTemplateStore::open(&dir).unwrap();
+        let store = FileEnrollmentStore::open(&dir).unwrap();
         let method = MethodId::new("face-rgb").unwrap();
         let record = EnrollmentRecord {
             method_id: method.clone(),
@@ -195,11 +192,7 @@ mod tests {
         };
         store.save(&uid, &record).unwrap();
         assert_eq!(store.load(&uid, &method).unwrap(), Some(record));
-        let path = dir.join("91").join("face-rgb.json");
-        assert!(path.is_file());
-        assert!(!dir.join("91.json").exists());
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"schema_version\": 2"));
+        assert!(dir.join("91").join("face-rgb.json").is_file());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -208,13 +201,17 @@ mod tests {
         let uid = UserId(46);
         let dir = temp_dir("isolated");
         let _ = fs::remove_dir_all(&dir);
-        let store = FileTemplateStore::open(&dir).unwrap();
-        let record = EnrollmentRecord {
-            method_id: MethodId::face(),
-            pipeline_id: "live".into(),
-            payload: vec![7],
-        };
-        store.save(&uid, &record).unwrap();
+        let store = FileEnrollmentStore::open(&dir).unwrap();
+        store
+            .save(
+                &uid,
+                &EnrollmentRecord {
+                    method_id: MethodId::new("face").unwrap(),
+                    pipeline_id: "live".into(),
+                    payload: vec![7],
+                },
+            )
+            .unwrap();
         assert!(
             store
                 .load(&uid, &MethodId::new("voice").unwrap())

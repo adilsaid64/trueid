@@ -6,22 +6,9 @@ alwaysApply: false
 
 # Biometric method architecture
 
-Strategy inside the hexagon. One pattern, used everywhere.
-
-- `trueid-core` has no camera, ONNX, filesystem, or YAML. The daemon composition root is the only wiring site.
+- `trueid-core` has no camera, ONNX, filesystem, or YAML. Composition is the only wiring site.
 - `TrueIdApp` enrolls and verifies through `BiometricAuthenticator`. It does not name faces, frames, or embeddings.
-- A method owns its sample, its match rule, and its payload bytes. The app stores that payload opaquely, keyed by user and method id.
-- RGB and IR are capture settings of a face method, not methods of their own. Two selectable cameras are two face methods.
-- A new biometric is a new `BiometricAuthenticator` plus one match arm in composition. Do not add a method on `TrueIdApp`.
-- Method failures cross the app boundary as a stable `code()` string. Do not add face variants to `AppError`.
-
-```rust
-// BAD
-impl TrueIdApp {
-    pub fn verify_voice(&self, user: &UserId) -> Result<bool, AppError> { /* ... */ }
-}
-
-// GOOD
-let method = registry.resolve(requested)?;
-method.verify(&record, progress)
-```
+- A method owns its sample, match rule, and payload bytes. The app stores that payload keyed by user and method id.
+- RGB and IR are capture settings of a face method. Two selectable cameras are two face methods.
+- A new biometric is a new `BiometricAuthenticator` plus one composition match arm. Do not add a method on `TrueIdApp`.
+- Method failures cross the app as a stable `code()` string. Do not add face variants to `AppError`.

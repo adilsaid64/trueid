@@ -16,7 +16,7 @@ daemon:
   # group: trueid
 
 paths:
-  templates: /var/lib/trueid/templates
+  enrollments: /var/lib/trueid/enrollments
   runtime_dir: /run/trueid
   # debug_aligned_faces: /tmp/trueid-aligned
   # debug_v4l_frames: /tmp/trueid-v4l

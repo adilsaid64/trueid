@@ -63,13 +63,7 @@ fn map_daemon_error(code: ErrorCode) -> c_int {
         ErrorCode::Busy | ErrorCode::Unhealthy | ErrorCode::Capture | ErrorCode::Internal => {
             PAM_AUTHINFO_UNAVAIL
         }
-        ErrorCode::SampleRejected
-        | ErrorCode::Unauthorized
-        | ErrorCode::NoEnrollment
-        | ErrorCode::AlreadyEnrolled
-        | ErrorCode::PipelineMismatch
-        | ErrorCode::UnknownMethod => PAM_AUTH_ERR,
-        ErrorCode::Store | ErrorCode::InvalidRequest | ErrorCode::InvalidConfig => PAM_AUTH_ERR,
+        _ => PAM_AUTH_ERR,
     }
 }
 

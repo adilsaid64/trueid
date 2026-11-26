@@ -1,23 +1,19 @@
-//! Face strategy. Capture, averaging, and quorum stay here so the application
-//! service never sees a frame or an embedding.
-
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::application::streaming::{StreamLimits, StreamingPolicy};
 use crate::domain::{Embedding, EnrollmentRecord, MethodId};
-
-use super::templates::{PipelineFingerprint, TemplateBundle};
-use super::verification::VerificationDecider;
 use crate::ports::{
-    BiometricAuthenticator, CaptureError, CaptureIntent, EmbeddingMatcher, FaceAligner,
-    FaceDetector, FaceEmbedder, FacePoseEstimator, Health, HealthStatus, LivenessChecker,
-    MethodError, Progress, VideoSession, VideoSource,
+    BiometricAuthenticator, EmbeddingMatcher, FaceAligner, FaceDetector, FaceEmbedder,
+    FacePoseEstimator, Health, HealthStatus, LivenessChecker, MethodError, Progress, VideoSession,
+    VideoSource,
 };
 
 use super::error::FaceError;
 use super::pipeline::FacePipeline;
 use super::record::{decode_templates, encode_templates};
+use super::templates::PipelineFingerprint;
+use super::verification::VerificationDecider;
 
 pub struct FaceAuthenticatorDeps {
     pub id: MethodId,
@@ -69,10 +65,6 @@ impl FaceAuthenticator {
         }
     }
 
-    fn payload_from_templates(&self, templates: &[Embedding]) -> Vec<u8> {
-        encode_templates(templates)
-    }
-
     fn templates_from(&self, record: &EnrollmentRecord) -> Result<Vec<Embedding>, MethodError> {
         let templates = decode_templates(&record.payload)?;
         if templates.is_empty() {
@@ -91,7 +83,7 @@ impl FaceAuthenticator {
     ) -> Result<(Box<dyn VideoSession>, StreamLimits), FaceError> {
         let limits = limits
             .validate()
-            .map_err(|e| FaceError::Capture(CaptureError::Failed(e.to_string())))?;
+            .map_err(|e| FaceError::Capture(crate::ports::CaptureError::Failed(e.to_string())))?;
         progress.report("open_session", None);
         let mut session = self.video.open_session()?;
         progress.report("warmup", None);
@@ -194,31 +186,25 @@ impl BiometricAuthenticator for FaceAuthenticator {
     fn capture(
         &self,
         existing: Option<&EnrollmentRecord>,
-        intent: CaptureIntent,
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, MethodError> {
-        let op = match intent {
-            CaptureIntent::Create => "enroll",
-            CaptureIntent::Append => "add_template",
+        let op = if existing.is_some() {
+            "append"
+        } else {
+            "enroll"
         };
         let template = self
             .template_from_capture(op, self.streaming.enroll, progress)
             .map_err(FaceError::into_method)?;
-        let templates = match intent {
-            CaptureIntent::Create => vec![template],
-            CaptureIntent::Append => {
-                let Some(existing) = existing else {
-                    return Err(MethodError::new(
-                        "no_enrollment",
-                        "no enrolled template for this user",
-                    ));
-                };
+        let templates = match existing {
+            None => vec![template],
+            Some(existing) => {
                 let mut templates = self.templates_from(existing)?;
                 templates.push(template);
                 templates
             }
         };
-        Ok(self.payload_from_templates(&templates))
+        Ok(encode_templates(&templates))
     }
 
     fn verify(
@@ -227,28 +213,25 @@ impl BiometricAuthenticator for FaceAuthenticator {
         progress: &dyn Progress,
     ) -> Result<bool, MethodError> {
         let templates = self.templates_from(enrolled)?;
-        let mut bundle = TemplateBundle::new(self.fingerprint.clone());
-        bundle.templates = templates;
-        let n_templates = bundle.templates.len();
+        let n_templates = templates.len();
         tracing::info!(
             method = %self.id,
             templates = n_templates,
-            template_dim = bundle.templates.first().map(|e| e.dim()).unwrap_or(0),
+            template_dim = templates.first().map(|e| e.dim()).unwrap_or(0),
             "verify: templates loaded"
         );
 
         let t_stream = Instant::now();
         let (probes, early) = self
             .pull_probes("verify", self.streaming.verify, progress, |probes| {
-                let outcome = self.verification.verify_burst(&bundle, probes);
+                let outcome = self.verification.verify_burst(&templates, probes);
                 outcome.accepted.then_some(outcome)
             })
             .map_err(FaceError::into_method)?;
 
-        let outcome = early.unwrap_or_else(|| self.verification.verify_burst(&bundle, &probes));
+        let outcome = early.unwrap_or_else(|| self.verification.verify_burst(&templates, &probes));
         tracing::info!(
             accepted = outcome.accepted,
-            quorum = outcome.quorum,
             best_sim = outcome.best_sim,
             has_probe = outcome.has_probe,
             elapsed_ms = t_stream.elapsed().as_millis(),
