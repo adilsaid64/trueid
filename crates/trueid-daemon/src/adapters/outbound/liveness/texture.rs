@@ -59,10 +59,9 @@ fn to_luma8(frame: &Frame) -> Result<Vec<u8>, LivenessError> {
         PixelFormat::Gray8 => Ok(bytes.to_vec()),
         PixelFormat::Rgb8 => {
             let mut out = Vec::with_capacity(bytes.len() / 3);
-            for chunk in bytes.chunks_exact(3) {
+            for &[r, g, b] in bytes.as_chunks::<3>().0 {
                 // BT.601 luma
-                let y =
-                    (77u32 * chunk[0] as u32 + 150 * chunk[1] as u32 + 29 * chunk[2] as u32) >> 8;
+                let y = (77u32 * r as u32 + 150 * g as u32 + 29 * b as u32) >> 8;
                 out.push(y as u8);
             }
             Ok(out)
