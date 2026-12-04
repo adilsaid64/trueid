@@ -8,7 +8,7 @@ pub mod frame;
 pub mod method;
 pub mod user;
 
-pub use embedding::{Embedding, EmbeddingSummary};
+pub use embedding::{Embedding, EmbeddingError, EmbeddingSummary};
 pub use enrollment::{ENROLLMENT_SCHEMA_VERSION, EnrollmentRecord};
 pub use face::{BoundingBox, FaceDetection, FaceLandmarks};
 pub use frame::{Frame, FrameError, PixelFormat, StreamModality};

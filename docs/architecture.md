@@ -32,7 +32,7 @@ Driving adapters call `TrueIdApp` methods. They never construct V4L or ONNX type
 - **Concurrency:** one thread per IPC connection; camera sessions return `busy` when exclusive.
 - **Mocks:** any `development.*` / `camera.mock` flag requires `TRUEID_ALLOW_MOCKS=1`.
 - **IPC v4:** progress lines, then a final response. Application errors use a stable `code`. A method-specific failure is `sample_rejected` with the method code in `detail`.
-- **Pipeline token:** each enrollment stores the method's pipeline id. A model or sensor change that changes the token refuses verify until that method is enrolled again.
+- **Pipeline token:** each enrollment stores the method's pipeline id (embedder id includes a content hash of the ONNX weights). A model or sensor change that changes the token refuses verify until that method is enrolled again.
 - **Fail-fast boot:** config validation, model file presence, embedder probe inference, and one camera smoke frame happen before the socket is bound.
 
 ## Where to add something

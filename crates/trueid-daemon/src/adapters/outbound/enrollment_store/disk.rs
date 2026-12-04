@@ -115,9 +115,10 @@ impl FileEnrollmentStore {
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| StoreError::Failed(e.to_string()))?;
-    }
+    let parent = path.parent().ok_or_else(|| {
+        StoreError::Failed(format!("enrollment path has no parent: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent).map_err(|e| StoreError::Failed(e.to_string()))?;
     let tmp = path.with_extension("tmp");
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -130,9 +131,16 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
             .map_err(|e| StoreError::Failed(e.to_string()))?;
         file.write_all(contents)
             .map_err(|e| StoreError::Failed(e.to_string()))?;
-        file.sync_all().ok();
+        file.sync_all()
+            .map_err(|e| StoreError::Failed(format!("sync enrollment tmp: {e}")))?;
     }
     fs::rename(&tmp, path).map_err(|e| StoreError::Failed(e.to_string()))?;
+    // Ensure the rename itself is durable.
+    let dir = File::open(parent).map_err(|e| {
+        StoreError::Failed(format!("open enrollment dir {}: {e}", parent.display()))
+    })?;
+    dir.sync_all()
+        .map_err(|e| StoreError::Failed(format!("sync enrollment dir: {e}")))?;
     Ok(())
 }
 

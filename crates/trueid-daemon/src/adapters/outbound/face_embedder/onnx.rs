@@ -1,9 +1,11 @@
 //! ONNX embedder (tract). NCHW or NHWC float input.
 
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use image::{DynamicImage, RgbImage, imageops::FilterType};
+use sha2::{Digest, Sha256};
 use tract_onnx::prelude::*;
 use trueid_core::ports::{FaceEmbedError, FaceEmbedder};
 use trueid_core::{Embedding, Frame, PixelFormat, StreamModality};
@@ -32,7 +34,7 @@ impl OnnxFaceEmbedder {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("model.onnx");
-        let id = format!("onnx:{file_name}");
+        let id = content_aware_embedder_id(path, file_name)?;
 
         let model = tract_onnx::onnx()
             .model_for_path(path)
@@ -95,6 +97,26 @@ impl OnnxFaceEmbedder {
         );
         Ok(embedder)
     }
+}
+
+/// `onnx:<filename>:<sha256-16>` so replacing model bytes under the same name invalidates enrollments.
+fn content_aware_embedder_id(path: &Path, file_name: &str) -> Result<String, FaceEmbedError> {
+    let bytes = fs::read(path).map_err(|e| {
+        FaceEmbedError::Failed(format!("read onnx for fingerprint {}: {e}", path.display()))
+    })?;
+    if bytes.is_empty() {
+        return Err(FaceEmbedError::Failed(format!(
+            "onnx model is empty: {}",
+            path.display()
+        )));
+    }
+    let digest = Sha256::digest(&bytes);
+    let short = digest
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(format!("onnx:{file_name}:{short}"))
 }
 
 fn blank_rgb_frame(width: u32, height: u32) -> Result<Frame, FaceEmbedError> {
@@ -204,7 +226,8 @@ impl FaceEmbedder for OnnxFaceEmbedder {
             .to_array_view::<f32>()
             .map_err(|e| FaceEmbedError::Failed(format!("output dtype: {e}")))?;
         let flat: Vec<f32> = view.iter().copied().collect();
-        Ok(Embedding::new(l2_normalize(flat)))
+        Embedding::try_new(l2_normalize(flat))
+            .map_err(|e| FaceEmbedError::Failed(format!("invalid embedding: {e}")))
     }
 
     fn embedder_id(&self) -> &str {

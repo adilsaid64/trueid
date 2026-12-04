@@ -11,7 +11,7 @@ pub enum FaceEmbedError {
 pub trait FaceEmbedder: Send + Sync {
     fn embed(&self, frame: &Frame) -> Result<Embedding, FaceEmbedError>;
 
-    /// Stable id stored with templates (e.g. `onnx:face_embedding.onnx`).
+    /// Stable id stored with templates (e.g. `onnx:face_embedding.onnx:<content-hash>`).
     fn embedder_id(&self) -> &str;
 
     /// Output embedding length; required so enroll can stamp the pipeline fingerprint.

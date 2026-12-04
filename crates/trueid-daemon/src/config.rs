@@ -32,7 +32,7 @@ pub struct Config {
 
 /// Optional privilege drop after camera open + socket bind (when started as root).
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DaemonConfig {
     pub user: Option<String>,
     pub group: Option<String>,
@@ -40,7 +40,7 @@ pub struct DaemonConfig {
 
 /// Passive texture / quality gate thresholds (aligned face crop).
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LivenessConfig {
     /// Minimum Laplacian variance (edge energy). Flat prints fail here.
     pub min_laplacian_var: f32,
@@ -58,13 +58,13 @@ impl Default for LivenessConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
     pub level: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct IpcConfig {
     /// Absolute path; overridden by `TRUEID_SOCKET` when set.
     pub socket_path: String,
@@ -73,7 +73,7 @@ pub struct IpcConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CameraConfig {
     pub rgb_index: u32,
     pub enable_rgb: bool,
@@ -86,21 +86,21 @@ pub struct CameraConfig {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct V4lConfig {
     pub rotate_180: bool,
     pub flip_vertical: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ModelsConfig {
     pub face_embedding: String,
     pub face_detector: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PathsConfig {
     pub enrollments: String,
     pub runtime_dir: String,
@@ -109,7 +109,7 @@ pub struct PathsConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct VerificationConfig {
     pub match_threshold: f32,
     /// Enroll vs verify streaming limits (warmup discard + max frames).
@@ -117,13 +117,14 @@ pub struct VerificationConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CapturePolicyYaml {
     pub enroll: StreamLimitsYaml,
     pub verify: StreamLimitsYaml,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StreamLimitsYaml {
     pub warmup_discard: u32,
     pub max_frames: u32,
@@ -149,13 +150,14 @@ impl Default for CapturePolicyYaml {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AuthConfig {
     pub default: Option<String>,
     pub methods: Vec<AuthMethodConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthMethodConfig {
     pub id: String,
     pub kind: String,
@@ -196,7 +198,7 @@ pub struct ResolvedAuth {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DevelopmentConfig {
     pub mock_embedder: bool,
     pub mock_detector: bool,
@@ -548,6 +550,16 @@ mod tests {
     #[test]
     fn top_level_camera_is_rejected() {
         let yaml = "camera:\n  enable_rgb: true\n  enable_ir: false\n";
+        assert!(serde_yaml::from_str::<Config>(yaml).is_err());
+    }
+
+    #[test]
+    fn nested_unknown_fields_are_rejected() {
+        let yaml = r#"
+logging:
+  level: info
+  mystery: true
+"#;
         assert!(serde_yaml::from_str::<Config>(yaml).is_err());
     }
 

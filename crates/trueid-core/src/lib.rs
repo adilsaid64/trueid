@@ -10,9 +10,9 @@ pub use application::face::{FaceAuthenticator, FaceAuthenticatorDeps};
 pub use application::streaming::{StreamLimits, StreamingPolicy};
 pub use domain::error::DomainError;
 pub use domain::{
-    BoundingBox, ENROLLMENT_SCHEMA_VERSION, Embedding, EmbeddingSummary, EnrollmentRecord,
-    FaceDetection, FaceLandmarks, Frame, FrameError, MethodId, MethodIdError, PixelFormat,
-    StreamModality, UserId,
+    BoundingBox, ENROLLMENT_SCHEMA_VERSION, Embedding, EmbeddingError, EmbeddingSummary,
+    EnrollmentRecord, FaceDetection, FaceLandmarks, Frame, FrameError, MethodId, MethodIdError,
+    PixelFormat, StreamModality, UserId,
 };
 pub use ports::{
     AlignError, BiometricAuthenticator, CaptureError, DetectError, EmbeddingMatcher,

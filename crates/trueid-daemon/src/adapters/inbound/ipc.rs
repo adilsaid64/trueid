@@ -6,7 +6,7 @@
 //! - Streams [`Response::Progress`] then a final result.
 //! - SIGTERM / SIGINT stop accepting, then drain in-flight handlers.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -16,7 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use trueid_core::{AppError, MethodId, Progress, TrueIdApp, UserId};
-use trueid_ipc::{ErrorCode, IPC_PROTOCOL_VERSION, Request, Response};
+use trueid_ipc::{
+    ErrorCode, IPC_MAX_IN_FLIGHT, IPC_MAX_REQUEST_BYTES, IPC_PROTOCOL_VERSION,
+    IPC_REQUEST_READ_TIMEOUT, Request, Response,
+};
 
 /// How long to wait for in-flight IPC handlers after the last accept.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -87,6 +90,15 @@ pub fn serve_unix_socket(bound: BoundSocket, app: Arc<TrueIdApp>) -> std::io::Re
     while !SHUTDOWN.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
+                let current = in_flight.load(Ordering::SeqCst);
+                if current >= IPC_MAX_IN_FLIGHT {
+                    tracing::warn!(current, limit = IPC_MAX_IN_FLIGHT, "ipc: rejecting; too many connections");
+                    let _ = write_final(
+                        &stream,
+                        Response::error(ErrorCode::Busy, "too many concurrent IPC connections"),
+                    );
+                    continue;
+                }
                 let app = Arc::clone(&app);
                 let in_flight = Arc::clone(&in_flight);
                 in_flight.fetch_add(1, Ordering::SeqCst);
@@ -240,9 +252,16 @@ fn handle_connection(stream: UnixStream, app: &TrueIdApp) -> std::io::Result<()>
         pid: -1,
     });
 
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
+    stream.set_read_timeout(Some(IPC_REQUEST_READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+
+    let line = match read_request_line(&stream) {
+        Ok(line) => line,
+        Err(resp) => {
+            write_final(&stream, resp)?;
+            return Ok(());
+        }
+    };
 
     let request: Request = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
@@ -257,6 +276,9 @@ fn handle_connection(stream: UnixStream, app: &TrueIdApp) -> std::io::Result<()>
             return Ok(());
         }
     };
+
+    // Biometric ops can run for a long time; clear the short request-read timeout.
+    stream.set_read_timeout(None)?;
 
     if let Err(resp) = authorize(peer, &request) {
         tracing::warn!(
@@ -299,6 +321,46 @@ fn handle_connection(stream: UnixStream, app: &TrueIdApp) -> std::io::Result<()>
     );
 
     write_final(&stream, response)
+}
+
+fn read_request_line(stream: &UnixStream) -> Result<String, Response> {
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| {
+        Response::error(
+            ErrorCode::Internal,
+            format!("failed to clone ipc stream: {e}"),
+        )
+    })?);
+    read_limited_request_line(&mut reader)
+}
+
+fn read_limited_request_line(reader: &mut impl BufRead) -> Result<String, Response> {
+    // Cap how much we buffer: one extra byte detects oversized lines.
+    let mut limited = reader.take(IPC_MAX_REQUEST_BYTES as u64 + 1);
+    let mut line = String::new();
+    match limited.read_line(&mut line) {
+        Ok(0) => Err(Response::error(
+            ErrorCode::InvalidRequest,
+            "empty request",
+        )),
+        Ok(_) if line.len() > IPC_MAX_REQUEST_BYTES => Err(Response::error(
+            ErrorCode::InvalidRequest,
+            format!("request exceeds {IPC_MAX_REQUEST_BYTES} bytes"),
+        )),
+        Ok(_) => Ok(line),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::TimedOut
+                || e.kind() == std::io::ErrorKind::WouldBlock =>
+        {
+            Err(Response::error(
+                ErrorCode::InvalidRequest,
+                "timed out waiting for request",
+            ))
+        }
+        Err(e) => Err(Response::error(
+            ErrorCode::Internal,
+            format!("failed to read request: {e}"),
+        )),
+    }
 }
 
 fn write_final(stream: &UnixStream, response: Response) -> std::io::Result<()> {
@@ -368,5 +430,47 @@ fn dispatch(app: &TrueIdApp, request: Request, progress: &dyn Progress) -> Respo
                 Err(e) => map_app_error(e),
             }
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn request_line_within_limit_is_accepted() {
+        let mut reader = Cursor::new(b"{\"op\":\"ping\"}\n".as_slice());
+        let line = read_limited_request_line(&mut reader).unwrap();
+        assert_eq!(line.trim(), r#"{"op":"ping"}"#);
+    }
+
+    #[test]
+    fn oversized_request_line_is_rejected() {
+        let mut huge = vec![b'a'; IPC_MAX_REQUEST_BYTES + 2];
+        huge.push(b'\n');
+        let mut reader = Cursor::new(huge);
+        let err = read_limited_request_line(&mut reader).unwrap_err();
+        match err {
+            Response::Error {
+                code: ErrorCode::InvalidRequest,
+                ..
+            } => {}
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_request_is_rejected() {
+        let mut reader = Cursor::new(b"".as_slice());
+        let err = read_limited_request_line(&mut reader).unwrap_err();
+        match err {
+            Response::Error {
+                code: ErrorCode::InvalidRequest,
+                message,
+                ..
+            } => assert!(message.contains("empty")),
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
     }
 }

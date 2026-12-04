@@ -14,6 +14,15 @@ pub const IPC_PROTOCOL_VERSION: u32 = 4;
 /// Client read timeout waiting for the daemon reply. Enroll/verify/append can take tens of seconds.
 pub const IPC_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Maximum accepted request line length on the daemon (JSON request is tiny).
+pub const IPC_MAX_REQUEST_BYTES: usize = 8 * 1024;
+
+/// How long the daemon waits for the client to finish sending a request line.
+pub const IPC_REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Cap concurrent IPC handler threads (authorized local clients still).
+pub const IPC_MAX_IN_FLIGHT: usize = 32;
+
 pub const DEFAULT_SOCKET_PATH: &str = "/run/trueid/trueid.sock";
 
 /// Env override for the socket path (daemon and clients).
@@ -106,7 +115,9 @@ impl ErrorCode {
         }
     }
 
-    /// Map `AppError::code()` strings. Keep in sync with `trueid_core::AppError::code`.
+    /// Map `AppError::code()` / method stage strings.
+    /// Keep app-level arms in sync with `trueid_core::AppError::code`.
+    /// Unknown codes map to [`Self::Internal`] so typos never look like biometric rejection.
     pub fn from_app_code(code: &str) -> Self {
         match code {
             "unhealthy" => Self::Unhealthy,
@@ -118,7 +129,17 @@ impl ErrorCode {
             "store" => Self::Store,
             "invalid_config" => Self::InvalidConfig,
             "unknown_method" => Self::UnknownMethod,
-            _ => Self::SampleRejected,
+            // Face / method stage codes — detail on the wire carries the exact code.
+            "no_usable_face"
+            | "embed_aggregate"
+            | "detect"
+            | "align"
+            | "not_live"
+            | "liveness"
+            | "not_frontal"
+            | "pose"
+            | "embed" => Self::SampleRejected,
+            _ => Self::Internal,
         }
     }
 }
@@ -297,10 +318,19 @@ mod tests {
             ErrorCode::from_app_code("not_frontal"),
             ErrorCode::SampleRejected
         );
-        assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::SampleRejected);
+        assert_eq!(ErrorCode::from_app_code("wat"), ErrorCode::Internal);
         assert_eq!(
             ErrorCode::from_app_code("unknown_method"),
             ErrorCode::UnknownMethod
+        );
+    }
+
+    #[test]
+    fn unknown_app_code_is_internal_not_sample_rejected() {
+        assert_eq!(ErrorCode::from_app_code("typo_new_code"), ErrorCode::Internal);
+        assert_ne!(
+            ErrorCode::from_app_code("typo_new_code"),
+            ErrorCode::SampleRejected
         );
     }
 
