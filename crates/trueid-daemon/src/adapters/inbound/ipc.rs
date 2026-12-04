@@ -92,7 +92,11 @@ pub fn serve_unix_socket(bound: BoundSocket, app: Arc<TrueIdApp>) -> std::io::Re
             Ok((stream, _)) => {
                 let current = in_flight.load(Ordering::SeqCst);
                 if current >= IPC_MAX_IN_FLIGHT {
-                    tracing::warn!(current, limit = IPC_MAX_IN_FLIGHT, "ipc: rejecting; too many connections");
+                    tracing::warn!(
+                        current,
+                        limit = IPC_MAX_IN_FLIGHT,
+                        "ipc: rejecting; too many connections"
+                    );
                     let _ = write_final(
                         &stream,
                         Response::error(ErrorCode::Busy, "too many concurrent IPC connections"),
@@ -338,10 +342,7 @@ fn read_limited_request_line(reader: &mut impl BufRead) -> Result<String, Respon
     let mut limited = reader.take(IPC_MAX_REQUEST_BYTES as u64 + 1);
     let mut line = String::new();
     match limited.read_line(&mut line) {
-        Ok(0) => Err(Response::error(
-            ErrorCode::InvalidRequest,
-            "empty request",
-        )),
+        Ok(0) => Err(Response::error(ErrorCode::InvalidRequest, "empty request")),
         Ok(_) if line.len() > IPC_MAX_REQUEST_BYTES => Err(Response::error(
             ErrorCode::InvalidRequest,
             format!("request exceeds {IPC_MAX_REQUEST_BYTES} bytes"),

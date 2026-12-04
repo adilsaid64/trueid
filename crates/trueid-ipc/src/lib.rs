@@ -130,15 +130,8 @@ impl ErrorCode {
             "invalid_config" => Self::InvalidConfig,
             "unknown_method" => Self::UnknownMethod,
             // Face / method stage codes — detail on the wire carries the exact code.
-            "no_usable_face"
-            | "embed_aggregate"
-            | "detect"
-            | "align"
-            | "not_live"
-            | "liveness"
-            | "not_frontal"
-            | "pose"
-            | "embed" => Self::SampleRejected,
+            "no_usable_face" | "embed_aggregate" | "detect" | "align" | "not_live" | "liveness"
+            | "not_frontal" | "pose" | "embed" => Self::SampleRejected,
             _ => Self::Internal,
         }
     }
@@ -327,7 +320,10 @@ mod tests {
 
     #[test]
     fn unknown_app_code_is_internal_not_sample_rejected() {
-        assert_eq!(ErrorCode::from_app_code("typo_new_code"), ErrorCode::Internal);
+        assert_eq!(
+            ErrorCode::from_app_code("typo_new_code"),
+            ErrorCode::Internal
+        );
         assert_ne!(
             ErrorCode::from_app_code("typo_new_code"),
             ErrorCode::SampleRejected

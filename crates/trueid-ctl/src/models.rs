@@ -42,8 +42,7 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
     })?;
     if let Some(parent) = dest.parent() {
         let dir = File::open(parent).map_err(|e| format!("open model dir: {e}"))?;
-        dir.sync_all()
-            .map_err(|e| format!("sync model dir: {e}"))?;
+        dir.sync_all().map_err(|e| format!("sync model dir: {e}"))?;
     }
 
     Ok(())

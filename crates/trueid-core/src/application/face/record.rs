@@ -47,7 +47,10 @@ pub(crate) fn decode_templates(payload: &[u8]) -> Result<Vec<Embedding>, MethodE
             offset += 4;
         }
         let embedding = Embedding::try_new(values).map_err(|e| {
-            MethodError::new("store", format!("invalid face embedding in enrollment: {e}"))
+            MethodError::new(
+                "store",
+                format!("invalid face embedding in enrollment: {e}"),
+            )
         })?;
         templates.push(embedding);
     }
